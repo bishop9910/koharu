@@ -11,7 +11,7 @@ paths:
             application/json:
               schema:
                 type: string
-                example: 'Welcome to<br/>koharu backend<br/>version: 0.1.0'
+                example: 'Welcome to<br/>koharu backend<br/>version: 0.1.3'
       tags:
         - app
   /api/auth/public-key:
@@ -2496,7 +2496,7 @@ info:
 
     鉴权凭证支持三种携带方式，任选其一：`Authorization: Bearer <token>`、`koharu_token` Cookie（登录/刷新时下发，供 `<img>` / `<a download>` 等原生请求使用）、`?access_token=<token>` 查询参数（跨域导致 Cookie 不可用时）。带了凭证但已失效返回
     401；完全不携带凭证时按游客处理（仅公开资源可用）。
-  version: 0.1.0
+  version: 0.1.3
   contact: {}
 tags:
   - name: auth

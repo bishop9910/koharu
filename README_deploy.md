@@ -165,7 +165,7 @@ bun run build
 ```json
 {
   "name": "koharu",
-  "version": "0.0.2",
+  "version": "0.1.3",
   "description": "A backend of safe image lib system, powered with NestJS",
   "author": "bishop9910",
   "private": true,
