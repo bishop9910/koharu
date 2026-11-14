@@ -94,7 +94,7 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `ownerId` | uuid | INDEX, 外键→users, `ON DELETE CASCADE` | |
 | `visibility` | enum | 默认 `public` | 见 §3 |
 | `locked` | boolean | 默认 `false` | 管理员把他人公开图集改成私有时置 `true`，原主人不能再改 |
-| `reviewStatus` | enum | 默认 `none`, INDEX | 图集评审状态，见 §3；被举报核实后置 `pending` |
+| `reviewStatus` | enum | 默认 `none`, INDEX | 图集评审状态，见 §3；被举报核实或归档待审图片后置 `pending`；驳回时可配合 `rejectImageIds` 连带下架已过审图片 |
 | `reviewEditUsed` | boolean | 默认 `false` | 本轮评审是否已用过「一次修改机会」；驳回后为 `true` 时禁止再改，只能重新提交 |
 | `reviewSubmittedAt` | timestamp | 可空 | 最近一次进入待评审名单的时间；列表按它升序 |
 | `reviewRound` | int | 默认 `0` | 被核实/重新提交的次数，只用于追踪 |
@@ -196,6 +196,8 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 
 同一用户对同一图集只允许保留一条 `pending` / `verified` 举报（业务层校验，非数据库唯一约束，因为历史已处理举报需要保留多条）。
 
+图集整集评审结束时，该图集所有未结举报一并结案：`verified` → `resolved`，`pending` → `dismissed`（`resolutionNote` 写明「图集评审已结束，未核实的举报自动驳回」），避免评审结束后残留举报再次把图集拉回队列。
+
 ## 3. 枚举
 
 | 枚举 | 值 | 使用位置 |
@@ -223,6 +225,7 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `likeCount` / `favoriteCount` | 按 `album_likes` / `album_favorites` 分组计数 |
 | `likedByMe` / `favoritedByMe` | 当前用户是否在 `album_likes` / `album_favorites` 中；未登录为 `false` |
 | `pendingImageCount` | 待评审列表里该图集 `status=pending` 的图片数 |
+| `images`（待评审列表） | 该图集全部图片的 `{ id, filename, thumbnailPath, thumbnailUrl, status }` 投影，待审优先 |
 | `reports`（待评审列表） | 该图集 `status=verified` 的举报，按时间倒序 |
 
 ## 5. 级联与删除语义

@@ -2,6 +2,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Image } from '../entities/image.entity.js';
+import { Album } from '../entities/album.entity.js';
 import { ImageService } from './image.service.js';
 import { ImageController } from './image.controller.js';
 import { LibraryModule } from '../library/library.module.js';
@@ -11,8 +12,9 @@ import { ReviewExemptionModule } from '../review/review-exemption.module.js';
 
 @Module({
   imports: [
-    // 注册 Image Entity，让 ImageService 可以注入 Repository
-    TypeOrmModule.forFeature([Image]),
+    // 注册 Image / Album Entity，让 ImageService 可以注入 Repository
+    // （审核图片时要判断它是否属于正在评审的图集）
+    TypeOrmModule.forFeature([Image, Album]),
     // 原图与缩略图落盘前加密、读取前解密，需要图库密钥服务
     LibraryModule,
     // 审核自己上传的图片需要查自审赦免名单（管理员及以上天然豁免）

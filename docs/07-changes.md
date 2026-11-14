@@ -122,7 +122,7 @@
 
 ## 2.2 OpenAPI 规格重新导出
 
-`docs/openapi.json` 与 `docs/openapi.yaml` 在 2.4 这一轮从运行中的服务重新导出，与当时的实现一致：**38 个 path / 50 个 operation / 30 个 schema**，`components.securitySchemes` 为 `bearer` + `koharu_token`（cookie），缩略图 / 签名 / 下载三个图片流接口另外声明了可选 `?access_token=` 参数，`GET /api/avatars/{userId}/pending/image` 的 `security` 为「Cookie 或 Bearer 二者之一」。改密码 / 删账号 / 改角色三个接口已声明必填 `X-Reauth-Token` 头，`VerifyPasswordDto` 已进入 schema。**2.5 新增的图集接口尚未重导**（当前规格里没有这些 path），上线前需按 [README · 重新导出 OpenAPI 规格](README.md#重新导出-openapi-规格) 重导。
+`docs/openapi.json` 与 `docs/openapi.yaml` 在 2.4 这一轮从运行中的服务重新导出，与当时的实现一致：**38 个 path / 50 个 operation / 30 个 schema**，`components.securitySchemes` 为 `bearer` + `koharu_token`（cookie），缩略图 / 签名 / 下载三个图片流接口另外声明了可选 `?access_token=` 参数，`GET /api/avatars/{userId}/pending/image` 的 `security` 为「Cookie 或 Bearer 二者之一」。改密码 / 删账号 / 改角色三个接口已声明必填 `X-Reauth-Token` 头，`VerifyPasswordDto` 已进入 schema。2.5 新增的图集接口已在 2.6 一并重导，当前规格为 **50 个 path / 64 个 operation / 42 个 schema**，见 §2.6。
 
 ## 2.3 自审豁免（本轮新增）
 
@@ -157,7 +157,25 @@
 | 整集评审 | `POST /albums/{id}/review` 用一次请求把图集内所有 `status=pending` 图片批量改为 `approved` / `rejected`，不再逐张审核；`rejected` 必须给原因，原因同时写入每张被拒图片 |
 | 自审限制 | 沿用 `ReviewExemptionService`：默认不能评审自己拥有的图集，待审图片中包含自己上传的图片也拒绝；ADMIN+ 或 `reviewExempt=true` 放行 |
 | 生产环境需要手工建表/加列 | 仓库无迁移文件且 `synchronize=false`；完整 SQL（含两个新枚举类型）见 [04 §6](04-data-model.md#6-生产环境的迁移注意) |
-| OpenAPI 规格待重导 | 当前 `docs/openapi.*` 仍是 50 个 operation，新增图集接口未进入 schema；上线前按 README 步骤重导 |
+| OpenAPI 规格已重导 | `docs/openapi.*` 已更新为 50 path / 64 operation / 42 schema，包含图集举报、待评审与整集评审接口 |
+
+## 2.6 图集作为审核单元（本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| `POST /albums/{id}/images` 放宽归档范围 | 除已过审图片外，也接受图集创建者自己的待审图片；已拒绝图片不可归档。别人的待审图片仍不能混入 |
+| 归档待审图片自动进入评审 | `none` / `approved` 的图集在新增待审图片时自动置 `pending`，写 `reviewSubmittedAt`、`reviewRound+1`、重置 `reviewEditUsed` 并清空上次审核结论；`rejected` 图集仍走 `submit-review` |
+| 待评审名单返回图片 | `AlbumReviewItemDto` 新增 `images[]`（`AlbumImageDto`，待审优先），审核台不用再逐集调详情 |
+| 评审状态参与可见性 | `pending` / `rejected` 图集对非所有者、非 staff 从列表、搜索、详情、点赞/收藏中隐藏；`applyVisibility`、`findOne`、`findVisibleAlbum` 三处统一 |
+| 整集评审批量更新加并发条件 | 图片更新带 `status=pending`，不再覆盖并发单图审核的结论；响应里的 `approvedImages` / `rejectedImages` 改成实际 `affected` 数 |
+| 单图队列与图集评审队列分离 | `GET /images/pending` 排除所在图集为 `pending` / `rejected` 的图片，避免同一张图被两个入口抢审 |
+| 评审中的图集不再接受新举报 | `POST /albums/{id}/reports` 对 `pending` / `rejected` 的图集返回 404（staff 也不例外）；已有举报在评审结束后统一置 `resolved` |
+| 驳回有实际效果 | 图集被驳回后对公众下线，只有重新提交并评审通过才恢复公开 |
+| 驳回可连带下架已过审图片 | `POST /albums/{id}/review` 新增可选 `rejectImageIds`：仅驳回时可用，必须是本图集内图片；其中只有已过审图片会置为 `rejected` 并计入 `rejectedImages`，待审/已驳回图片忽略。通过评审时传该字段返回 400 |
+| 举报随评审一次性结案 | 评审事务内把所有未结举报结案：`verified`→`resolved`（写入评审结论），`pending`→`dismissed`（备注「图集评审已结束，未核实的举报自动驳回」），避免残留举报重新开审 |
+| 评审写操作事务化 | 图集状态、待审图片、连带下架图片、举报结案在一个事务里完成；`submit-review` 与 `verify` 也改成条件更新，状态被并发修改时返回 409 |
+| 单图审核让位于整集评审 | `reviewImage` 对所在图集为 `pending` 的图片返回 409；对所在图集为 `rejected` 且自身仍为 `pending` 的图片也返回 409，避免绕过整集结论；`rejected` 图集内的已过审图片仍允许单张下架 |
+| Swagger 与 OpenAPI 同步 | 列表接口改用 `AlbumListDto` / `AlbumReviewListDto` / `AlbumReportListDto`；动作类 POST 标注 200、创建类标注 201；补 409/400/403 文案；`docs/openapi.*` 已重导 |
 
 ## 3. 未做 / 已知限制
 
@@ -171,9 +189,9 @@
 | 没有邮件验证 | `emailVerified` 默认 `true`，字段只是预留 |
 | 没有分页游标 | 一律 `page`/`limit` 偏移分页，深翻页有性能上限 |
 | 仓库无迁移文件 | 生产 `synchronize=false`，改表需手工 SQL |
-| 整集评审只处理 `pending` 图片 | 已过审 / 已驳回的图片不随图集结果翻转；若需连带处理已过审图片要另开接口 |
+| 整集评审的统一结论 | 一次评审对图集内所有待审图片给出同一结论；若要逐张区分通过/驳回，需多次评审或另开接口。已过审图片可在驳回时用 `rejectImageIds` 连带下架，未指定的仍保持原状态 |
 | 重新提交不再获得修改机会 | `reviewEditUsed` 在驳回后不重置，所有者只能原样重新提交，避免「无限修改」 |
 | 举报只能定位到图集 | `album_reports` 没有 `imageId` 列，无法举报单张图片；需要时再加列并改 DTO |
 | 点赞/收藏计数无缓存 | 每次列表/详情按 `albumId` 分组实时统计，热门图集高并发时可能成为瓶颈 |
-| 本次未重导 OpenAPI | 见 2.5；在重导之前 `docs/openapi.*` 与实现不一致 |
+| OpenAPI 已重导 | `docs/openapi.*` 已与 2.5/2.6 的实现同步（50 path / 64 operation / 42 schema） |
 | 没有 CORS 配置 | 前后端同源部署；若前端独立域名需自行加 `app.enableCors()` |

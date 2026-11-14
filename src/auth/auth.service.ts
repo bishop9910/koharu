@@ -2,8 +2,6 @@
 import { Injectable, Logger, UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { UserService } from '../user/user.service.js';
 import { User } from '../entities/user.entity.js';
@@ -42,7 +40,8 @@ export class AuthService {
 
     const user = await this.userService.findByUsername(loginDto.username);
     if (user && (await bcrypt.compare(plainPassword, user.password))) {
-      const { password, ...result } = user;
+      const result = { ...user };
+      delete (result as Partial<User>).password;
       return result;
     }
     return null;

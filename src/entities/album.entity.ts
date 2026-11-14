@@ -58,7 +58,7 @@ export class Album {
   locked: boolean;
 
   @ApiProperty({
-    description: '评审状态：none 未进入评审 / pending 待评审 / approved 通过 / rejected 未通过',
+    description: '评审状态：none 未进入评审 / pending 待评审（含待审图片或举报已核实）/ approved 通过 / rejected 未通过',
     enum: AlbumReviewStatus,
     default: AlbumReviewStatus.NONE,
   })

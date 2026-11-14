@@ -177,6 +177,9 @@ export class AlbumService {
       && !isStaff(currentUser?.role)) {
       throw new NotFoundException('图集不存在');
     }
+    if (this.isHiddenByReview(album, currentUser)) {
+      throw new NotFoundException('图集不存在');
+    }
     return this.detailDto(album, currentUser);
   }
 
@@ -270,8 +273,13 @@ export class AlbumService {
     }
 
     for (const image of images) {
-      if (image.status !== ImageStatus.APPROVED) {
-        throw new BadRequestException(`图片 ${image.id} 未过审，无法归档`);
+      if (image.status === ImageStatus.REJECTED) {
+        throw new BadRequestException(`图片 ${image.id} 已被拒绝，无法归档`);
+      }
+      // 待审图片只允许进入图集所有者自己的图集：图集评审是「他人复核」，
+      // 别人的待审图混进来会让自审检查失去意义。
+      if (image.status === ImageStatus.PENDING && image.userId !== album.ownerId) {
+        throw new BadRequestException(`图片 ${image.id} 不属于图集创建者，无法归档待审图片`);
       }
       if (isOwner && image.userId !== album.ownerId) {
         throw new BadRequestException(`图片 ${image.id} 不属于当前用户，无法归档`);
@@ -280,8 +288,19 @@ export class AlbumService {
 
     const existingIds = new Set(album.images.map((i) => i.id));
     const newImages = images.filter((i) => !existingIds.has(i.id));
-    if (newImages.length > 0) this.consumeReviewEdit(album, isOwner);
-    album.images = [...album.images, ...newImages];
+    if (newImages.length > 0) {
+      this.consumeReviewEdit(album, isOwner);
+      album.images = [...album.images, ...newImages];
+
+      // 归档待审图片说明图集内容变了，自动送进整集评审，审核台才能在
+      // 待评审名单里看到图集内的图片；已驳回的图集仍走 submit-review，
+      // 给所有者留出集中修改的余地。
+      const hasNewPending = newImages.some((i) => i.status === ImageStatus.PENDING);
+      const shouldEnterReview = hasNewPending
+        && (album.reviewStatus === AlbumReviewStatus.NONE
+          || album.reviewStatus === AlbumReviewStatus.APPROVED);
+      if (shouldEnterReview) this.enterReview(album);
+    }
 
     await this.albumRepository.save(album);
     return this.detailDto(await this.loadDetail(id), currentUser);
@@ -380,13 +399,21 @@ export class AlbumService {
     if (isStaff(currentUser?.role)) return;
     // 用 andWhere：可见性只是筛选条件之一，调用方后续还会追加 title/tag 等 andWhere，
     // 用 where 会把已有条件整段覆盖掉。
+    const hiddenReview = [AlbumReviewStatus.PENDING, AlbumReviewStatus.REJECTED];
     if (currentUser) {
       qb.andWhere('(album.visibility = :pub OR album.ownerId = :uid)', {
         pub: AlbumVisibility.PUBLIC,
         uid: currentUser.id,
       });
+      // 待评审 / 已驳回的图集对非所有者隐藏：图集一旦因举报核实或新增待审图
+      // 进入评审，就先从公开列表下线，评审通过后再出现。
+      qb.andWhere('(album.ownerId = :uid OR album.reviewStatus NOT IN (:...hiddenReview))', {
+        uid: currentUser.id,
+        hiddenReview,
+      });
     } else {
       qb.andWhere('album.visibility = :pub', { pub: AlbumVisibility.PUBLIC });
+      qb.andWhere('album.reviewStatus NOT IN (:...hiddenReview)', { hiddenReview });
     }
   }
 
@@ -431,7 +458,10 @@ export class AlbumService {
     return { albumId: id, ...summary };
   }
 
-  async findPendingReviews(query: ListAlbumsQueryDto) {
+  async findPendingReviews(
+    query: ListAlbumsQueryDto,
+    currentUser?: AuthenticatedUser,
+  ) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
@@ -444,7 +474,7 @@ export class AlbumService {
     });
 
     const albumIds = albums.map((a) => a.id);
-    const reactions = await this.reactionService.getMany(albumIds);
+    const reactions = await this.reactionService.getMany(albumIds, currentUser?.id);
 
     const reports = albumIds.length
       ? await this.reportRepository.find({
@@ -461,22 +491,32 @@ export class AlbumService {
     }
 
     return {
-      data: albums.map((album) => ({
-        ...this.toSummaryDto(album, reactions.get(album.id)),
-        pendingImageCount: (album.images ?? []).filter(
-          (image) => image.status === ImageStatus.PENDING,
-        ).length,
-        reports: (reportsByAlbum.get(album.id) ?? []).map((report) => ({
-          id: report.id,
-          reason: report.reason,
-          detail: report.detail,
-          status: report.status,
-          reporter: report.reporter
-            ? { id: report.reporter.id, username: report.reporter.username }
-            : null,
-          createdAt: report.createdAt,
-        })),
-      })),
+      data: albums.map((album) => {
+        const albumImages = [...(album.images ?? [])].sort((a, b) => {
+          const pendingRank = Number(a.status !== ImageStatus.PENDING)
+            - Number(b.status !== ImageStatus.PENDING);
+          if (pendingRank !== 0) return pendingRank;
+          return a.createdAt.getTime() - b.createdAt.getTime();
+        });
+        return {
+          ...this.toSummaryDto(album, reactions.get(album.id)),
+          pendingImageCount: albumImages.filter(
+            (image) => image.status === ImageStatus.PENDING,
+          ).length,
+          // 审核台要在名单页直接看到图集里的图，不能只给一个数量再去详情接口翻
+          images: albumImages.map((image) => this.toImageDto(image)),
+          reports: (reportsByAlbum.get(album.id) ?? []).map((report) => ({
+            id: report.id,
+            reason: report.reason,
+            detail: report.detail,
+            status: report.status,
+            reporter: report.reporter
+              ? { id: report.reporter.id, username: report.reporter.username }
+              : null,
+            createdAt: report.createdAt,
+          })),
+        };
+      }),
       total,
       page,
       limit,
@@ -497,11 +537,20 @@ export class AlbumService {
       throw new BadRequestException('只有被驳回的图集需要重新提交评审');
     }
 
-    album.reviewStatus = AlbumReviewStatus.PENDING;
-    album.reviewSubmittedAt = new Date();
-    album.reviewRound += 1;
-    album.reviewRejectReason = null;
-    await this.albumRepository.save(album);
+    const result = await this.albumRepository.update(
+      { id, reviewStatus: AlbumReviewStatus.REJECTED },
+      {
+        reviewStatus: AlbumReviewStatus.PENDING,
+        reviewSubmittedAt: new Date(),
+        reviewRound: () => '"reviewRound" + 1',
+        reviewedBy: null,
+        reviewedAt: null,
+        reviewRejectReason: null,
+      },
+    );
+    if (!result.affected) {
+      throw new ConflictException('图集状态已变更，请刷新后重试');
+    }
     this.logger.log(`图集 ${id} 重新提交评审`);
     return this.detailDto(await this.loadDetail(id), currentUser);
   }
@@ -521,6 +570,10 @@ export class AlbumService {
     if (dto.status === AlbumReviewStatus.REJECTED && !reason) {
       throw new BadRequestException('驳回图集时必须提供原因');
     }
+    const rejectImageIds = dto.rejectImageIds ?? [];
+    if (dto.status === AlbumReviewStatus.APPROVED && rejectImageIds.length > 0) {
+      throw new BadRequestException('通过评审时不能同时下架图片');
+    }
 
     const album = await this.albumRepository.findOne({
       where: { id },
@@ -539,54 +592,129 @@ export class AlbumService {
       throw new ForbiddenException('不能审核自己的图集');
     }
 
-    const pendingImages = (album.images ?? []).filter(
+    const images = album.images ?? [];
+    const imageById = new Map(images.map((image) => [image.id, image]));
+    // rejectImageIds 只对「已过审」图片生效：待审图片本来就随整集结果一起处理，
+    // 已驳回图片无需重复处理。先校验归属，避免审核员误删别的图集里的图。
+    const extraRejectIds = new Set<string>();
+    for (const imageId of rejectImageIds) {
+      const image = imageById.get(imageId);
+      if (!image) {
+        throw new BadRequestException(`图片 ${imageId} 不属于该图集`);
+      }
+      if (image.status === ImageStatus.APPROVED) {
+        extraRejectIds.add(imageId);
+      }
+    }
+
+    const pendingImages = images.filter(
       (image) => image.status === ImageStatus.PENDING,
     );
-    if (!exempt && pendingImages.some((image) => image.userId === currentUser.id)) {
-      throw new ForbiddenException('待审图片中包含你自己上传的图片，无法整集审核');
+    if (!exempt) {
+      if (pendingImages.some((image) => image.userId === currentUser.id)) {
+        throw new ForbiddenException('待审图片中包含你自己上传的图片，无法整集审核');
+      }
+      for (const imageId of extraRejectIds) {
+        if (imageById.get(imageId)?.userId === currentUser.id) {
+          throw new ForbiddenException('不能下架自己上传的图片');
+        }
+      }
     }
 
     const now = new Date();
-    const result = await this.albumRepository.update(
-      { id, reviewStatus: AlbumReviewStatus.PENDING },
-      {
-        reviewStatus: dto.status,
-        reviewedBy: currentUser.id,
-        reviewedAt: now,
-        reviewRejectReason: dto.status === AlbumReviewStatus.REJECTED ? reason! : null,
-      },
-    );
-    if (!result.affected) {
-      throw new ConflictException('图集评审状态已被其他审核员变更，请刷新后重试');
-    }
-
-    if (pendingImages.length > 0) {
-      await this.imageRepository.update(
-        { id: In(pendingImages.map((image) => image.id)) },
+    const rejectReason = reason ?? null;
+    const result = await this.albumRepository.manager.transaction(async (manager) => {
+      const albumResult = await manager.update(
+        Album,
+        { id, reviewStatus: AlbumReviewStatus.PENDING },
         {
-          status:
-            dto.status === AlbumReviewStatus.APPROVED
-              ? ImageStatus.APPROVED
-              : ImageStatus.REJECTED,
+          reviewStatus: dto.status,
           reviewedBy: currentUser.id,
-          rejectReason: dto.status === AlbumReviewStatus.REJECTED ? reason! : null,
+          reviewedAt: now,
+          reviewRejectReason:
+            dto.status === AlbumReviewStatus.REJECTED ? rejectReason : null,
         },
       );
-    }
+      if (!albumResult.affected) {
+        throw new ConflictException('图集评审状态已被其他审核员变更，请刷新后重试');
+      }
 
-    await this.reportRepository.update(
-      { albumId: id, status: ReportStatus.VERIFIED },
-      { status: ReportStatus.RESOLVED },
-    );
+      let approvedImages = 0;
+      let rejectedImages = 0;
+      if (pendingImages.length > 0) {
+        // 带 status: PENDING 作为并发条件：同一张图可能刚被单图审核处理过，
+        // 不能被整集结果覆盖。affected 也是本次真正改动的图片数。
+        const imageResult = await manager.update(
+          Image,
+          { id: In(pendingImages.map((image) => image.id)), status: ImageStatus.PENDING },
+          {
+            status:
+              dto.status === AlbumReviewStatus.APPROVED
+                ? ImageStatus.APPROVED
+                : ImageStatus.REJECTED,
+            reviewedBy: currentUser.id,
+            rejectReason:
+              dto.status === AlbumReviewStatus.REJECTED ? rejectReason : null,
+          },
+        );
+        const affected = imageResult.affected ?? 0;
+        if (dto.status === AlbumReviewStatus.APPROVED) {
+          approvedImages = affected;
+        } else {
+          rejectedImages = affected;
+        }
+      }
+
+      if (extraRejectIds.size > 0) {
+        const extraResult = await manager.update(
+          Image,
+          { id: In([...extraRejectIds]), status: ImageStatus.APPROVED },
+          {
+            status: ImageStatus.REJECTED,
+            reviewedBy: currentUser.id,
+            rejectReason,
+          },
+        );
+        rejectedImages += extraResult.affected ?? 0;
+      }
+
+      // 一次评审把图集上所有未结举报一并结案：已核实的转 resolved，
+      // 未核实的转 dismissed。否则残留的 pending 举报可以在评审结束后
+      // 再次被 verify，把已经处置过的图集重新拉回队列。
+      const resolutionNote =
+        dto.status === AlbumReviewStatus.APPROVED
+          ? '图集评审通过'
+          : `图集评审驳回：${rejectReason}`;
+      await manager.update(
+        AlbumReport,
+        { albumId: id, status: ReportStatus.VERIFIED },
+        {
+          status: ReportStatus.RESOLVED,
+          handledBy: currentUser.id,
+          handledAt: now,
+          resolutionNote: resolutionNote.slice(0, 500),
+        },
+      );
+      await manager.update(
+        AlbumReport,
+        { albumId: id, status: ReportStatus.PENDING },
+        {
+          status: ReportStatus.DISMISSED,
+          handledBy: currentUser.id,
+          handledAt: now,
+          resolutionNote: '图集评审已结束，未核实的举报自动驳回',
+        },
+      );
+
+      return { approvedImages, rejectedImages };
+    });
 
     this.logger.log(`图集 ${id} 整集评审: ${dto.status}`);
     return {
       message:
         dto.status === AlbumReviewStatus.APPROVED ? '图集评审通过' : '图集评审未通过',
-      approvedImages:
-        dto.status === AlbumReviewStatus.APPROVED ? pendingImages.length : 0,
-      rejectedImages:
-        dto.status === AlbumReviewStatus.REJECTED ? pendingImages.length : 0,
+      approvedImages: result.approvedImages,
+      rejectedImages: result.rejectedImages,
       album: await this.detailDto(await this.loadDetail(id), currentUser),
     };
   }
@@ -658,7 +786,7 @@ export class AlbumService {
   private async findVisibleAlbum(id: string, currentUser?: AuthenticatedUser) {
     const album = await this.albumRepository.findOne({
       where: { id },
-      select: { id: true, visibility: true, ownerId: true },
+      select: { id: true, visibility: true, ownerId: true, reviewStatus: true },
     });
     if (!album) throw new NotFoundException('图集不存在');
     const isStaffViewer = !!currentUser && isStaff(currentUser.role);
@@ -667,6 +795,9 @@ export class AlbumService {
       && album.ownerId !== currentUser?.id
       && !isStaffViewer
     ) {
+      throw new NotFoundException('图集不存在');
+    }
+    if (this.isHiddenByReview(album, currentUser)) {
       throw new NotFoundException('图集不存在');
     }
     return album;
@@ -684,6 +815,42 @@ export class AlbumService {
       }
       album.reviewEditUsed = true;
     }
+  }
+
+  /** 图集进入待评审：重置本轮修改机会与审核结论，并递增轮次。 */
+  private enterReview(album: Album): void {
+    album.reviewStatus = AlbumReviewStatus.PENDING;
+    album.reviewSubmittedAt = new Date();
+    album.reviewRound += 1;
+    album.reviewEditUsed = false;
+    album.reviewedBy = null;
+    album.reviewedAt = null;
+    album.reviewRejectReason = null;
+  }
+
+  /**
+   * 待评审 / 已驳回的图集只对所有者与 staff 可见。
+   * 图集因举报核实或新增待审图进入评审后先下线，评审通过再回到公开列表。
+   */
+  private isHiddenByReview(
+    album: Pick<Album, 'ownerId' | 'reviewStatus'>,
+    currentUser?: AuthenticatedUser,
+  ): boolean {
+    if (currentUser && isStaff(currentUser.role)) return false;
+    if (currentUser?.id && album.ownerId === currentUser.id) return false;
+    return album.reviewStatus === AlbumReviewStatus.PENDING
+      || album.reviewStatus === AlbumReviewStatus.REJECTED;
+  }
+
+  /** 图集里图片的统一投影，详情与待评审名单共用。 */
+  private toImageDto(image: Image) {
+    return {
+      id: image.id,
+      filename: image.filename,
+      thumbnailPath: image.thumbnailPath,
+      thumbnailUrl: `/${API_PREFIX}/images/${image.id}/thumbnail`,
+      status: image.status,
+    };
   }
 
   private async detailDto(album: Album, currentUser?: AuthenticatedUser) {
@@ -735,13 +902,7 @@ export class AlbumService {
       tags: (album.tags ?? []).map((t) => ({ id: t.id, name: t.name })),
       images: (album.images ?? [])
         .filter((i) => canSeeAllImages || i.status === ImageStatus.APPROVED)
-        .map((i) => ({
-          id: i.id,
-          filename: i.filename,
-          thumbnailPath: i.thumbnailPath,
-          thumbnailUrl: `/${API_PREFIX}/images/${i.id}/thumbnail`,
-          status: i.status,
-        })),
+        .map((i) => this.toImageDto(i)),
       ...stats,
       reviewStatus: album.reviewStatus,
       reviewEditUsed: album.reviewEditUsed,

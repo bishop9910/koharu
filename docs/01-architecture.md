@@ -133,24 +133,37 @@ submit ──▶ avatar_submissions(pending)
 
 ### 图集
 
-图集审核是「举报驱动」的，状态存在 `albums.reviewStatus`，与图集里每张图片自己的 `status` 并行：
+图集审核有两个入口：**举报被核实**，或**所有者把待审图片归档进图集**。状态存在 `albums.reviewStatus`，与图集里每张图片自己的 `status` 并行：
 
 ```text
-   none ──举报被 verify 核实──▶ pending ──整集评审通过──▶ approved
-                                   │
-                                   │ 驳回（必须给 reason）
-                                   ▼
-                                rejected ──submit-review──▶ pending
-                                   │
-                                   └─ 所有者在 pending/rejected 期间可改一次
-                                      （reviewEditUsed 置 true）
+   新建图集（none，公开）
+        │
+        ├─ 只归档已过审图片 ────────────────────────────▶ 保持 none
+        │
+        └─ 归档自己的待审图片 ──自动进入评审──▶ pending
+                                                  ▲
+   举报被 verify 核实 ─────────────────────────────┘
+                                                  │
+                                  整集评审通过 ────┼──▶ approved
+                                                  │
+                                  驳回（必须给 reason）
+                                                  ▼
+                                               rejected（对非 owner/staff 下线）
+                                                  │
+                                   submit-review ──▶ pending
+                                                  │
+                                  所有者在 pending/rejected 期间可改（驳回后仅一次）
+                                  （reviewEditUsed 置 true）
 ```
 
-- **举报 ≠ 进入评审**：举报先落 `album_reports.status=pending`，审核员核实（`verify`）后举报变 `verified`，图集才被置为 `pending` 进入待评审名单；`dismiss` 则只结束举报。
-- **整集评审**：`POST /albums/{id}/review` 一次处理图集内全部 `status=pending` 的图片（approved / rejected），不是逐张审；已过审、已驳回的图片不随图集结果翻转。图集被驳回时，原因同时写入每张被拒图片。
+- **两个进入评审的入口**：举报先落 `album_reports.status=pending`，审核员核实（`verify`）后举报变 `verified`、图集置 `pending`；所有者在 `none` / `approved` 图集里归档**自己的待审图片**时也会自动置 `pending`。`dismiss` 只结束举报，不影响图集状态。
+- **名单可见图**：`GET /album-reviews/pending` 的每一项直接带 `images[]`（含 `status`，待审图片排前），审核台不用再逐集调详情接口。
+- **整集评审**：`POST /albums/{id}/review` 一次处理图集内全部 `status=pending` 的图片（approved / rejected），不是逐张审；默认不翻转已过审、已驳回的图片，驳回时可用 `rejectImageIds` 额外指定本图集内已过审的图片一并下架。批量更新带 `status=pending` 条件，避免覆盖并发单图审核的结论。图集被驳回时，原因同时写入每张被拒图片。
+- **下线规则**：`pending` / `rejected` 的图集对非所有者、非 staff 隐藏（列表、搜索、详情、点赞/收藏都按不存在处理）；`approved` 或 `none` 的图集才回到公开列表。图集内未过审图片本来就不会出现在非 staff / 非本人的详情里。
+- **单图队列让位**：已经进入整集评审（图集为 `pending` / `rejected`）的图片不再出现在 `GET /images/pending`，避免同一张图被单图审核和整集评审两个入口抢着处理。
 - **一次修改机会**：`reviewEditUsed` 记录本轮是否已改过。`pending` 期间所有者可改；若被驳回且已改过，再改返回 403，只能 `submit-review` 原样重新提交，重新提交不重置 `reviewEditUsed`。
 - **自审限制**沿用图片/头像：不能评审自己拥有的图集，待审图片中包含自己上传的图片也拒绝；ADMIN+ 或自审赦免名单放行。
-- 举报被核实、图集进入 `pending` 时，只有图集**原本不在** `pending` 才重置修改机会与轮次，避免反复核实刷机会；评审结束后该图集所有 `verified` 举报自动置 `resolved`。
+- 举报被核实、图集进入 `pending` 时，只有图集**原本不在** `pending` 才重置修改机会与轮次，避免反复核实刷机会；评审结束后该图集所有未结举报一并结案：`verified` 置 `resolved`，`pending` 置 `dismissed`（备注说明未核实即随评审结束），避免残留举报在评审后把图集重新拉回队列。
 
 ## 文件存储
 

@@ -50,7 +50,7 @@
   - HMAC-SHA256 签名防盗链下载、MD5 完整性校验（详情返回 `md5`，下载响应头返回 `X-Content-MD5`）。
   - 同一 IP 每天上传上限 500 张（ADMIN/SUPER_ADMIN 不限）。
 - **图集归档 (Album)**：
-  - 用户可创建图集，归档**已过审**图片，支持标题/描述/标签/可见性。
+  - 用户可创建图集，归档**已过审**图片或**自己的待审**图片（归档待审图会让图集自动进入整集评审），支持标题/描述/标签/可见性；整集评审默认只处理待审图片，驳回时可用 `rejectImageIds` 连带下架已过审图片。
   - 可见性 `public/private`；管理员可将图集改为私有并锁定（本人不可改），也可通过专用接口解锁。
   - 图集搜索：标题/描述模糊匹配 + 多标签「全部命中」。
 - **标签 (Tag)**：审核员及以上可创建，用户创建/编辑图集时可携带。
@@ -320,15 +320,15 @@ auth:
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
 | POST | `/albums` | 创建图集（可携带标签） | USER+ |
-| GET | `/albums` | 图集列表（公开图集 + 自己创建的私有图集） | 公开/可选登录 |
+| GET | `/albums` | 图集列表（公开图集 + 自己创建的私有图集；待评审/已驳回对非本人非 staff 隐藏） | 公开/可选登录 |
 | GET | `/albums/search` | 搜索图集（标题/描述模糊 + 标签全命中） | 公开/可选登录 |
 | GET | `/albums/favorites` | 我的收藏夹（分页，按收藏时间倒序） | USER+ |
 | GET | `/albums/liked` | 我点赞过的图集（分页，按点赞时间倒序） | USER+ |
-| GET | `/albums/:id` | 图集详情（含点赞/收藏统计与评审状态） | 公开 / 本人 / MODERATOR+（私有图集对其余人返回 `404`） |
+| GET | `/albums/:id` | 图集详情（含点赞/收藏统计与评审状态） | 公开 / 本人 / MODERATOR+（私有、待评审、已驳回图集对其余人返回 `404`） |
 | PATCH | `/albums/:id` | 修改图集信息 | 本人/上级 |
 | POST | `/albums/:id/unlock` | 解锁被锁定的图集 | ADMIN+ |
 | DELETE | `/albums/:id` | 删除图集（不删图片） | 本人/上级 |
-| POST | `/albums/:id/images` | 归档图片（仅已过审） | 本人/上级 |
+| POST | `/albums/:id/images` | 归档图片（已过审，或本人自己的待审图片） | 本人/上级 |
 | DELETE | `/albums/:id/images` | 移除归档图片 | 本人/上级 |
 | POST | `/albums/:id/like` | 点赞图集（幂等，返回最新统计） | USER+ |
 | DELETE | `/albums/:id/like` | 取消点赞（幂等） | USER+ |
@@ -336,13 +336,13 @@ auth:
 | DELETE | `/albums/:id/favorite` | 取消收藏（幂等） | USER+ |
 | POST | `/albums/:id/reports` | 举报图集（不能举报自己的图集） | USER+ |
 | POST | `/albums/:id/submit-review` | 被驳回后重新提交评审 | 本人 |
-| POST | `/albums/:id/review` | 整集评审：一次处理图集内全部待审图片 | MODERATOR+ |
+| POST | `/albums/:id/review` | 整集评审：一次处理图集内全部待审图片并结案所有未结举报；驳回时可用 `rejectImageIds` 连带下架已过审图片 | MODERATOR+ |
 
 > **点赞/收藏统计**：`AlbumSummaryDto` 与 `AlbumDetailDto` 均带 `likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`；未登录时 `likedByMe` / `favoritedByMe` 固定为 `false`。点赞与收藏幂等，`POST` 重复调用不会重复计数。
 >
 > **图集评审字段**：详情与列表额外返回 `reviewStatus`（`none` / `pending` / `approved` / `rejected`）、`reviewEditUsed`、`reviewSubmittedAt`、`reviewRound`、`reviewedAt`、`reviewRejectReason`；`reviewedBy` 只在服务端保存，不对外返回。
 >
-> **举报 → 待评审闭环**：举报提交后为 `pending`；审核员及以上在 `GET /album-reports` 查看并调 `verify` 核实，图集随即进入待评审名单（`reviewStatus=pending`），原主人获得**一次**修改机会；审核员用 `POST /albums/:id/review` 一次性评审图集内全部待审图片。若图集被驳回且修改机会已用过，原主人只能调 `submit-review` 重新提交。
+> **举报 → 待评审闭环**：举报提交后为 `pending`；审核员及以上在 `GET /album-reports` 查看并调 `verify` 核实，图集随即进入待评审名单（`reviewStatus=pending`），原主人获得**一次**修改机会；审核员用 `POST /albums/:id/review` 一次性评审图集内全部待审图片并结案全部未结举报，驳回时可带 `rejectImageIds` 下架指定已过审图片。所有者归档自己的待审图片也会自动进入名单。`pending` / `rejected` 期间图集对公众下线，驳回后必须重新提交并评审通过才恢复；已进入图集评审的图片不再出现在 `GET /images/pending`。
 
 ### album-reports（图集举报）
 
@@ -357,7 +357,7 @@ auth:
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| GET | `/album-reviews/pending` | 待评审图集列表（含待审图片数与已核实举报，按提交时间正序） | MODERATOR+ |
+| GET | `/album-reviews/pending` | 待评审图集列表（含图集内图片、待审图片数与已核实举报，按提交时间正序） | MODERATOR+ |
 
 ### tags（标签）
 
@@ -395,13 +395,13 @@ auth:
 | `GET /images/my` | `{ data: MyImageListItemDto[], total, page, limit, totalPages }`（多 `rejectReason`、`archived`） |
 | `GET /images/pending` | `{ data: PendingImageDto[], total, page, limit, totalPages }`（多 `username`） |
 | `GET /images/:id/sign` | `{ downloadUrl, expiresInMs }` |
-| `GET /albums`、`GET /albums/search` | `{ data: AlbumSummaryDto[], total, page, limit, totalPages }` |
-| `GET /albums/favorites`、`GET /albums/liked` | `{ data: AlbumSummaryDto[], total, page, limit, totalPages }` |
+| `GET /albums`、`GET /albums/search` | `AlbumListDto`（`{ data: AlbumSummaryDto[], total, page, limit, totalPages }`） |
+| `GET /albums/favorites`、`GET /albums/liked` | `AlbumListDto`（`{ data: AlbumSummaryDto[], total, page, limit, totalPages }`） |
 | `POST/DELETE /albums/:id/like`、`POST/DELETE /albums/:id/favorite` | `AlbumReactionDto`（`albumId`、`likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`） |
 | `POST /albums`、`GET/PATCH /albums/:id`、`POST /albums/:id/unlock`、`POST/DELETE /albums/:id/images`、`POST /albums/:id/submit-review` | `AlbumDetailDto`（`images` 项含 `thumbnailUrl`） |
 | `POST /albums/:id/reports`、`POST /album-reports/:id/verify`、`POST /album-reports/:id/dismiss` | `{ message, report: AlbumReportItemDto }` |
-| `GET /album-reports` | `{ data: AlbumReportItemDto[], total, page, limit, totalPages }` |
-| `GET /album-reviews/pending` | `{ data: AlbumReviewItemDto[], total, page, limit, totalPages }` |
+| `GET /album-reports` | `AlbumReportListDto`（`{ data: AlbumReportItemDto[], total, page, limit, totalPages }`） |
+| `GET /album-reviews/pending` | `AlbumReviewListDto`（`{ data: AlbumReviewItemDto[], total, page, limit, totalPages }`） |
 | `POST /albums/:id/review` | `{ message, approvedImages, rejectedImages, album: AlbumDetailDto }` |
 | `GET /users` | `{ data: UserListItemDto[], total, page, limit, totalPages }`（不含 `updatedAt`/`deletedAt`） |
 | 其余 users 接口 | `UserResponseDto`（`Omit<User, 'password'>`） |

@@ -335,7 +335,8 @@ export class UserService {
   }
 
   private sanitize(user: User): Omit<User, 'password'> {
-    const { password, ...result } = user;
+    const result = { ...user };
+    delete (result as Partial<User>).password;
     return result;
   }
 }

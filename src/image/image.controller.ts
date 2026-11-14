@@ -14,9 +14,11 @@ import {
   Req,
   UseGuards,
   ParseUUIDPipe,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import {
   ApiTags,
   ApiBearerAuth,
@@ -25,6 +27,7 @@ import {
   ApiBody,
   ApiResponse,
   ApiOkResponse,
+  ApiCreatedResponse,
   ApiExtraModels,
   ApiQuery,
 } from '@nestjs/swagger';
@@ -57,7 +60,7 @@ export class ImageController {
   @ApiOperation({ summary: '上传图片 (需登录)', description: '仅 USER 及以上角色可上传，上传后进入待审核状态；同一 IP 每天最多上传 500 张（ADMIN/SUPER_ADMIN 不限）' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({ schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } } } })
-  @ApiOkResponse({
+  @ApiCreatedResponse({
     description: '上传成功，返回图片信息及缩略图链接',
     schema: {
       type: 'object',
@@ -79,6 +82,7 @@ export class ImageController {
   }
 
   @Post(':id/review')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, MinRoleGuard)
   @MinRole(Role.MODERATOR)
@@ -100,6 +104,7 @@ export class ImageController {
   }
 
   @Post(':id/modify')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 100 * 1024 * 1024, files: 1 } }))

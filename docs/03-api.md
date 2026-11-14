@@ -78,6 +78,7 @@
 | DELETE | `/api/images/{id}` | 上传者本人或管理员+ | `{ message }` |
 
 - `GET /api/images` 默认只返回已过审图片；`?status=pending|approved|rejected` 需要 MODERATOR+，否则 `403`。
+- `GET /api/images/pending` 不包含已经进入整集评审（所在图集 `reviewStatus=pending|rejected`）的图片；这些图片在 `GET /api/album-reviews/pending` 里按图集统一审。
 - 未过审图片（pending / rejected）只能由审核员及以上与上传者本人访问详情与缩略图，其他人一律 `403`。
 - `GET /api/images/{id}/download` 先验 `signature` + `expires`，再按 `canPreview` 校验身份：已过审图片的签名谁都能用，未过审的只有在场身份是本人或 MODERATOR+ 才放行。
 - `GET /api/images/{id}/sign` 对不存在的 id 返回 `404`；对「未过审且你不是本人/审核员」的图片返回 `403`——不会先给链接、下载时才失败。
@@ -113,10 +114,10 @@
 | 方法 | 路径 | 权限 | 成功响应 |
 |---|---|---|---|
 | POST | `/api/albums` | USER+ | `AlbumDetailDto` |
-| GET | `/api/albums` | 公开 | `Paginated<AlbumSummaryDto>` |
-| GET | `/api/albums/search` | 公开 | `Paginated<AlbumSummaryDto>` |
-| GET | `/api/albums/favorites` | USER+ | `Paginated<AlbumSummaryDto>`（我的收藏夹） |
-| GET | `/api/albums/liked` | USER+ | `Paginated<AlbumSummaryDto>`（我点赞的图集） |
+| GET | `/api/albums` | 公开 | `AlbumListDto` |
+| GET | `/api/albums/search` | 公开 | `AlbumListDto` |
+| GET | `/api/albums/favorites` | USER+ | `AlbumListDto`（我的收藏夹） |
+| GET | `/api/albums/liked` | USER+ | `AlbumListDto`（我点赞的图集） |
 | GET | `/api/albums/{id}` | 公开图集 / 私有见下 | `AlbumDetailDto` |
 | PATCH | `/api/albums/{id}` | 本人或管理员+ | `AlbumDetailDto` |
 | DELETE | `/api/albums/{id}` | 本人或管理员+ | `{ message }` |
@@ -134,26 +135,27 @@
 | POST | `/api/tags` | MODERATOR+ | `Tag` |
 | DELETE | `/api/tags/{id}` | ADMIN+ | `{ message }` |
 
-- 列表与搜索对游客只返回 `visibility=public` 的图集；登录用户额外看到自己创建的私有图集；**审核员及以上能看到全部图集**（含他人私有）。
-- 私有图集详情对非本人、非审核员返回 `404`（不暴露存在性）。
+- 列表与搜索对游客只返回 `visibility=public` 且 `reviewStatus` 不是 `pending` / `rejected` 的图集；登录用户额外看到自己创建的私有图集；**审核员及以上能看到全部图集**（含他人私有）。
+- 私有、`pending`、`rejected` 图集详情对非本人、非审核员返回 `404`（不暴露存在性）。
 - `AlbumDetailDto.images` 对非 staff、非本人的访问者只包含已过审图片。
-- `POST /api/albums/{id}/images` 只接受**已过审**且属于该图集创建者的图片 id。
+- `AlbumSummaryDto.imageCount` 统计图集内全部归档图片（含待审 / 已驳回）；因此公开图集列表里的 `imageCount` 可能大于详情实际返回的图片数。
+- `POST /api/albums/{id}/images` 接受**已过审**图片，或**图集创建者自己的待审**图片；已拒绝的图片不可归档。归档待审图片会把 `none` / `approved` 的图集自动置为 `pending`，已驳回的图集仍需 `submit-review`。
 - 点赞与收藏都是幂等的：`POST` 已点赞/已收藏不会重复写入，`DELETE` 未点赞/未收藏也返回成功；响应统一为 `AlbumReactionDto`。
 - `AlbumSummaryDto` / `AlbumDetailDto` 均返回 `likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`；未登录时后两者为 `false`。
-- `GET /api/albums/favorites`、`GET /api/albums/liked` 按关系创建时间倒序，当前用户已不可见的图集不会出现在结果里。
+- `GET /api/albums/favorites`、`GET /api/albums/liked` 按关系创建时间倒序，当前用户已不可见（私有 / `pending` / `rejected` 且非本人）的图集不会出现在结果里。
 - 私有图集只有本人与 staff 能点赞/收藏，其他人按不存在处理（`404`）。
 
 ### 1.6.1 图集举报 `/api/album-reports`
 
 | 方法 | 路径 | 权限 | 成功响应 |
 |---|---|---|---|
-| GET | `/api/album-reports` | MODERATOR+ | `Paginated<AlbumReportItemDto>` |
+| GET | `/api/album-reports` | MODERATOR+ | `AlbumReportListDto` |
 | GET | `/api/album-reports/{id}` | MODERATOR+ | `AlbumReportItemDto` |
 | POST | `/api/album-reports/{id}/verify` | MODERATOR+ | `{ message, report: AlbumReportItemDto }` |
 | POST | `/api/album-reports/{id}/dismiss` | MODERATOR+ | `{ message, report: AlbumReportItemDto }` |
 
 - `GET /api/album-reports` 支持 `?status=pending|verified|dismissed|resolved`，按提交时间倒序。
-- 举报人不能举报自己的图集（`400`）；同一用户对同一图集只能保留一条 `pending` / `verified` 举报（重复提交 `409`）。
+- 举报人不能举报自己的图集（`400`）；同一用户对同一图集只能保留一条 `pending` / `verified` 举报（重复提交 `409`）。已经在 `pending` / `rejected` 的图集按不存在处理（`404`），不再接受新举报。
 - `verify` 把举报置为 `verified`，并把图集加入待评审名单（`reviewStatus=pending`）。若图集原本不在评审中，会重置本次修改机会（`reviewEditUsed=false`）、写 `reviewSubmittedAt` 并递增 `reviewRound`；已在评审中的图集不会重置修改机会。
 - `dismiss` 把举报置为 `dismissed`，图集状态不变。
 - `verify` / `dismiss` 对非 `pending` 举报返回 `409`；处理人写入 `handledBy` / `handledAt`，可选备注写入 `resolutionNote`。
@@ -162,11 +164,13 @@
 
 | 方法 | 路径 | 权限 | 成功响应 |
 |---|---|---|---|
-| GET | `/api/album-reviews/pending` | MODERATOR+ | `Paginated<AlbumReviewItemDto>` |
+| GET | `/api/album-reviews/pending` | MODERATOR+ | `AlbumReviewListDto` |
 
-- 待评审列表只包含 `reviewStatus=pending` 的图集，按 `reviewSubmittedAt` 升序；每项带 `pendingImageCount` 与已核实（`verified`）举报列表。
-- `POST /api/albums/{id}/review` 的 body 为 `{ status: "approved" | "rejected", reason? }`；`rejected` 时 `reason` 必填（≤255）。
-- 一次调用会把图集内所有 `pending` 图片批量改为 `approved` 或 `rejected`，同时写入图集评审结果；已核实举报随评审结束置为 `resolved`。已过审/已驳回的图片不会被改动。
+- 待评审列表只包含 `reviewStatus=pending` 的图集，按 `reviewSubmittedAt` 升序；每项带 `images[]`（图集内全部图片，含 `status`，待审排前）、`pendingImageCount` 与已核实（`verified`）举报列表，审核台可直接在名单页展示图片。
+- `POST /api/albums/{id}/review` 的 body 为 `{ status: "approved" | "rejected", reason?, rejectImageIds? }`；`rejected` 时 `reason` 必填（≤255）；`rejectImageIds` 仅驳回时可用，必须是本图集内的图片 UUID，重复值会被 DTO 拒绝；其中只有已过审图片会被连带下架，待审/已驳回图片忽略（待审图片本来就会随整集结果处理）。
+- 一次调用会把图集内所有 `pending` 图片批量改为 `approved` 或 `rejected`，同时写入图集评审结果；所有未结举报随评审结束结案（`verified`→`resolved`，`pending`→`dismissed`）。默认不改动已过审/已驳回图片；驳回时 `rejectImageIds` 指定的已过审图片会一并置为 `rejected`。批量更新带 `status=pending` 条件，并发下单图审核先落地的图片不会被覆盖，响应里的 `approvedImages` / `rejectedImages` 是本次实际改动的数量。
+- 评审写操作在一个事务里完成（图集状态、待审图片、连带下架图片、举报结案），任一步失败整体回滚。
+- 图集处于 `pending` / `rejected` 时对非所有者、非 MODERATOR+ 隐藏；评审通过后恢复可见，驳回则继续隐藏直到重新提交并通过。
 - 自审限制：不能审核自己的图集；若待审图片中包含审核员自己上传的图片且未获自审赦免，返回 `403`。
 - 图集被驳回后，所有者可在**未用过**本次修改机会时修改一次；已用过修改机会后修改返回 `403`，只能调 `submit-review` 重新提交，且重新提交不会再次获得修改机会。
 
@@ -324,7 +328,7 @@
 | `AlbumImageDto` | `id`、`filename`、`thumbnailPath`、`thumbnailUrl`、`status` |
 | `AlbumReactionDto` | `albumId`、`likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe` |
 | `AlbumReportItemDto` | `id`、`albumId`、`album`（`{ id, title, visibility, reviewStatus, ownerId, ownerUsername }`）、`reporter`（`{ id, username } \| null`）、`reason`、`detail`、`status`、`handledBy`、`handledAt`、`resolutionNote`、`createdAt`、`updatedAt` |
-| `AlbumReviewItemDto` | `AlbumSummaryDto` + `pendingImageCount`、`reports[]`（`{ id, reason, detail, status, reporter, createdAt }`） |
+| `AlbumReviewItemDto` | `AlbumSummaryDto` + `pendingImageCount`、`images[]`（`AlbumImageDto`，待审优先）、`reports[]`（`{ id, reason, detail, status, reporter, createdAt }`） |
 
 ### 3.4 其他
 
@@ -423,6 +427,11 @@ curl -s "$BASE/album-reviews/pending" -H "Authorization: Bearer $MOD"
 # 整集评审：一次处理图集内全部待审图片
 curl -s -X POST $BASE/albums/<ALBUM>/review -H "Authorization: Bearer $MOD" \
   -H 'Content-Type: application/json' -d '{"status":"approved"}'
+
+# 驳回图集，并连带下架两张已过审图片
+curl -s -X POST $BASE/albums/<ALBUM>/review -H "Authorization: Bearer $MOD" \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"rejected","reason":"包含违规内容","rejectImageIds":["<IMG1>","<IMG2>"]}'
 ```
 
 ---

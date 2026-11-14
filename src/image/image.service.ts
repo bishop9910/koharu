@@ -17,10 +17,12 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import sharp from 'sharp';
 import { Image } from '../entities/image.entity.js';
+import { Album } from '../entities/album.entity.js';
 import { FileService } from '../common/file/file.service.js';
 import { calculateMD5 } from '../common/utils/hash.util.js';
 import { mimeFromPath } from '../common/utils/mime.util.js';
 import { ImageStatus } from '../enums/image-status.enum.js';
+import { AlbumReviewStatus } from '../enums/album-review-status.enum.js';
 import { Role } from '../enums/role.enum.js';
 import { isStaff, canManageTarget } from '../common/utils/role.util.js';
 import { ImageResponseDto } from './dto/image-response.dto.js';
@@ -41,6 +43,8 @@ export class ImageService {
   constructor(
     @InjectRepository(Image)
     private imageRepository: Repository<Image>,
+    @InjectRepository(Album)
+    private albumRepository: Repository<Album>,
     private fileService: FileService,
     private libraryCrypto: LibraryCryptoService,
     private reviewExemption: ReviewExemptionService,
@@ -169,6 +173,24 @@ export class ImageService {
     const image = await this.imageRepository.findOne({ where: { id: imageId } });
     if (!image) throw new NotFoundException('图片不存在');
 
+    // 图片一旦进入图集评审，就由整集评审统一处置：单图审核入口必须让位，
+    // 否则同一张图会被两个入口抢着改，结论互相覆盖。
+    const albums = await this.albumRepository
+      .createQueryBuilder('album')
+      .innerJoin('album.images', 'albumImage')
+      .where('albumImage.id = :imageId', { imageId })
+      .select(['album.id', 'album.reviewStatus'])
+      .getMany();
+    if (albums.some((album) => album.reviewStatus === AlbumReviewStatus.PENDING)) {
+      throw new ConflictException('该图片所在图集正在评审中，请在整集评审中处理');
+    }
+    if (
+      albums.some((album) => album.reviewStatus === AlbumReviewStatus.REJECTED)
+      && !(image.status === ImageStatus.APPROVED && status === ImageStatus.REJECTED)
+    ) {
+      throw new ConflictException('该图片所在图集已被驳回，请先让所有者重新提交图集评审');
+    }
+
     if (status === ImageStatus.PENDING) {
       throw new BadRequestException('审核状态只能是 approved 或 rejected');
     }
@@ -252,28 +274,25 @@ export class ImageService {
   async findPending(page: number, limit: number) {
     const skip = (page - 1) * limit;
 
-    const [images, total] = await this.imageRepository.findAndCount({
-      where: { status: ImageStatus.PENDING },
-      select: {
-        id: true,
-        filename: true,
-        thumbnailPath: true,
-        mimeType: true,
-        size: true,
-        width: true,
-        height: true,
-        userId: true,
-        createdAt: true,
-      },
-      relations: {
-        user: true,
-      },
-      skip,
-      take: limit,
-      order: {
-        createdAt: 'ASC',
-      },
-    });
+    // 已经进入整集评审的图片交给图集评审统一处理，不再出现在单图队列里，
+    // 否则同一张图会被两个入口抢着审，结论互相覆盖。
+    const [images, total] = await this.imageRepository
+      .createQueryBuilder('image')
+      .leftJoinAndSelect('image.user', 'user')
+      .where('image.status = :status', { status: ImageStatus.PENDING })
+      .andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM "album_images" "ai"
+          INNER JOIN "albums" "album" ON "album"."id" = "ai"."albumId"
+          WHERE "ai"."imageId" = "image"."id"
+            AND "album"."reviewStatus" IN (:...albumReviewStatuses)
+        )`,
+        { albumReviewStatuses: [AlbumReviewStatus.PENDING, AlbumReviewStatus.REJECTED] },
+      )
+      .orderBy('image.createdAt', 'ASC')
+      .skip(skip)
+      .take(limit)
+      .getManyAndCount();
 
     return {
       data: images.map((image: any) => ({
@@ -349,7 +368,7 @@ export class ImageService {
     // 校验通过后立刻原地加密，磁盘上的最终形态始终是密文
     await this.sealFile(originalPath);
     const metadata = await sharp(file.buffer).metadata();
-    const thumbnailPath = await this.generateThumbnail(file.buffer, path.basename(originalPath), file.mimetype);
+    const thumbnailPath = await this.generateThumbnail(file.buffer, path.basename(originalPath));
     const md5 = calculateMD5(file.buffer);
 
     return {
@@ -378,7 +397,6 @@ export class ImageService {
   private async generateThumbnail(
     imageBuffer: Buffer,
     originalFilename: string,
-    originalMimeType: string,
   ): Promise<string> {
     const ext = path.extname(originalFilename).toLowerCase();
     const nameWithoutExt = path.basename(originalFilename, ext);
@@ -441,7 +459,7 @@ export class ImageService {
       }
 
       // 用「本次刚生成」的路径去读取，避免数据库里的历史路径与生成路径不一致而再次 ENOENT
-      const regeneratedPath = await this.generateThumbnail(originalBuffer, path.basename(image.path), image.mimeType);
+      const regeneratedPath = await this.generateThumbnail(originalBuffer, path.basename(image.path));
       if (regeneratedPath !== thumbRelativePath) {
         this.logger.warn(`缩略图路径已修正: ${thumbRelativePath} -> ${regeneratedPath} (图片ID: ${image.id})`);
         await this.imageRepository.update(image.id, { thumbnailPath: regeneratedPath });

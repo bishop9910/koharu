@@ -5,6 +5,7 @@ import {
   ApiBearerAuth,
   ApiOperation,
   ApiOkResponse,
+  ApiCreatedResponse,
   ApiResponse,
   ApiUnauthorizedResponse,
   ApiForbiddenResponse,
@@ -34,7 +35,7 @@ export class TagController {
   @UseGuards(JwtAuthGuard, MinRoleGuard)
   @MinRole(Role.MODERATOR)
   @ApiOperation({ summary: '创建标签', description: '仅审核员及以上角色可创建' })
-  @ApiOkResponse({ description: '创建成功', type: Tag })
+  @ApiCreatedResponse({ description: '创建成功', type: Tag })
   @ApiResponse({ status: 409, description: '标签已存在' })
   @ApiUnauthorizedResponse({ description: '未提供有效的 Token' })
   @ApiForbiddenResponse({ description: '权限不足：需要 MODERATOR 及以上角色' })

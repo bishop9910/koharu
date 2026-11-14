@@ -61,6 +61,14 @@ export class AlbumReportService {
     if (album.ownerId === currentUser.id) {
       throw new BadRequestException('不能举报自己的图集');
     }
+    // 已经在评审中的图集对非 staff 不可见，也不再接受新举报；否则举报队列
+    // 会围绕一个已经下线的图集反复堆积。
+    if (
+      album.reviewStatus === AlbumReviewStatus.PENDING
+      || album.reviewStatus === AlbumReviewStatus.REJECTED
+    ) {
+      throw new NotFoundException('图集不存在');
+    }
 
     const existing = await this.reportRepository.findOne({
       where: {
@@ -136,22 +144,25 @@ export class AlbumReportService {
     }
 
     const now = new Date();
-    const result = await this.reportRepository.update(
-      { id, status: ReportStatus.PENDING },
-      {
-        status: ReportStatus.VERIFIED,
-        handledBy: currentUser.id,
-        handledAt: now,
-        resolutionNote: dto.note ?? null,
-      },
-    );
-    if (!result.affected) {
-      throw new ConflictException('该举报已被其他审核员处理');
-    }
-
     const album = report.album;
-    if (album) {
-      const moved = await this.albumRepository.update(
+    const moved = await this.reportRepository.manager.transaction(async (manager) => {
+      const updated = await manager.update(
+        AlbumReport,
+        { id, status: ReportStatus.PENDING },
+        {
+          status: ReportStatus.VERIFIED,
+          handledBy: currentUser.id,
+          handledAt: now,
+          resolutionNote: dto.note ?? null,
+        },
+      );
+      if (!updated.affected) {
+        throw new ConflictException('该举报已被其他审核员处理');
+      }
+
+      if (!album) return false;
+      const result = await manager.update(
+        Album,
         { id: album.id, reviewStatus: Not(AlbumReviewStatus.PENDING) },
         {
           reviewStatus: AlbumReviewStatus.PENDING,
@@ -163,14 +174,23 @@ export class AlbumReportService {
           reviewRejectReason: null,
         },
       );
-      if (moved.affected) {
-        this.logger.log(`举报 ${id} 核实通过，图集 ${album.id} 加入待评审名单`);
-      } else {
-        this.logger.log(`举报 ${id} 核实通过，图集 ${report.albumId} 已在待评审名单中`);
-      }
+      return Boolean(result.affected);
+    });
+
+    if (album) {
+      this.logger.log(
+        moved
+          ? `举报 ${id} 核实通过，图集 ${album.id} 加入待评审名单`
+          : `举报 ${id} 核实通过，图集 ${report.albumId} 已在待评审名单中`,
+      );
     }
 
-    return { message: '举报已核实，图集已加入待评审名单', report: await this.loadItem(id) };
+    return {
+      message: moved
+        ? '举报已核实，图集已加入待评审名单'
+        : '举报已核实，图集已在待评审名单中',
+      report: await this.loadItem(id),
+    };
   }
 
   async dismiss(

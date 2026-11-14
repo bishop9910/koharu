@@ -11,12 +11,15 @@ import {
   Req,
   UseGuards,
   ParseUUIDPipe,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import {
   ApiTags,
   ApiBearerAuth,
   ApiOperation,
   ApiOkResponse,
+  ApiCreatedResponse,
   ApiResponse,
   ApiUnauthorizedResponse,
   ApiForbiddenResponse,
@@ -34,7 +37,8 @@ import { CreateAlbumReportDto } from './dto/create-album-report.dto.js';
 import { ReviewAlbumDto } from './dto/review-album.dto.js';
 import { AlbumReactionDto } from './dto/album-reaction.dto.js';
 import { AlbumReportItemDto } from './dto/album-report-response.dto.js';
-import { AlbumDetailDto, AlbumSummaryDto } from './dto/album-response.dto.js';
+import { AlbumDetailDto, AlbumImageDto, AlbumSummaryDto } from './dto/album-response.dto.js';
+import { AlbumListDto } from './dto/album-list.dto.js';
 import { AlbumReviewItemDto } from './dto/album-review-item.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard.js';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt.guard.js';
@@ -45,6 +49,8 @@ import { Role } from '../enums/role.enum.js';
 @ApiExtraModels(
   AlbumSummaryDto,
   AlbumDetailDto,
+  AlbumImageDto,
+  AlbumListDto,
   AlbumReactionDto,
   AlbumReportItemDto,
   AlbumReviewItemDto,
@@ -60,7 +66,7 @@ export class AlbumController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '创建图集', description: '仅 USER 及以上角色可创建，可携带已存在的标签' })
-  @ApiOkResponse({ type: AlbumDetailDto, description: '创建成功，返回图集详情' })
+  @ApiCreatedResponse({ type: AlbumDetailDto, description: '创建成功，返回图集详情' })
   @ApiResponse({ status: 400, description: '标签不存在' })
   @ApiUnauthorizedResponse({ description: '未提供有效的 Token' })
   async create(@Body() dto: CreateAlbumDto, @Req() req: any) {
@@ -70,39 +76,15 @@ export class AlbumController {
   @Get('search')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: '搜索图集', description: '标题/描述模糊匹配 与 标签全部命中；仅返回当前用户可见的图集（公开或本人创建）' })
-  @ApiOkResponse({
-    description: '搜索结果分页列表',
-    schema: {
-      type: 'object',
-      properties: {
-        data: { type: 'array', items: { $ref: '#/components/schemas/AlbumSummaryDto' } },
-        total: { type: 'number', example: 3 },
-        page: { type: 'number', example: 1 },
-        limit: { type: 'number', example: 20 },
-        totalPages: { type: 'number', example: 1 },
-      },
-    },
-  })
+  @ApiOkResponse({ type: AlbumListDto, description: '搜索结果分页列表' })
   async search(@Query() query: SearchAlbumsQueryDto, @Req() req: any) {
     return this.albumService.search(query, req.user);
   }
 
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
-  @ApiOperation({ summary: '分页获取图集列表', description: '公开图集游客可见；私有图集只出现在本人的列表里（审核员及以上可在详情接口按 id 直接访问）' })
-  @ApiOkResponse({
-    description: '图集分页列表',
-    schema: {
-      type: 'object',
-      properties: {
-        data: { type: 'array', items: { $ref: '#/components/schemas/AlbumSummaryDto' } },
-        total: { type: 'number', example: 12 },
-        page: { type: 'number', example: 1 },
-        limit: { type: 'number', example: 20 },
-        totalPages: { type: 'number', example: 1 },
-      },
-    },
-  })
+  @ApiOperation({ summary: '分页获取图集列表', description: '公开图集游客可见；私有、待评审、已驳回的图集只出现在本人（或审核员及以上）的列表里' })
+  @ApiOkResponse({ type: AlbumListDto, description: '图集分页列表' })
   async findAll(@Query() query: ListAlbumsQueryDto, @Req() req: any) {
     return this.albumService.findAll(query, req.user);
   }
@@ -111,19 +93,7 @@ export class AlbumController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '我的收藏夹', description: '分页返回当前用户收藏的图集，按收藏时间倒序；已不可见的图集不会出现' })
-  @ApiOkResponse({
-    description: '收藏图集分页列表',
-    schema: {
-      type: 'object',
-      properties: {
-        data: { type: 'array', items: { $ref: '#/components/schemas/AlbumSummaryDto' } },
-        total: { type: 'number', example: 3 },
-        page: { type: 'number', example: 1 },
-        limit: { type: 'number', example: 20 },
-        totalPages: { type: 'number', example: 1 },
-      },
-    },
-  })
+  @ApiOkResponse({ type: AlbumListDto, description: '收藏图集分页列表' })
   async findFavorites(@Query() query: ListAlbumsQueryDto, @Req() req: any) {
     return this.albumService.findFavorites(query, req.user);
   }
@@ -132,28 +102,16 @@ export class AlbumController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '我点赞的图集', description: '分页返回当前用户点赞的图集，按点赞时间倒序' })
-  @ApiOkResponse({
-    description: '点赞图集分页列表',
-    schema: {
-      type: 'object',
-      properties: {
-        data: { type: 'array', items: { $ref: '#/components/schemas/AlbumSummaryDto' } },
-        total: { type: 'number', example: 4 },
-        page: { type: 'number', example: 1 },
-        limit: { type: 'number', example: 20 },
-        totalPages: { type: 'number', example: 1 },
-      },
-    },
-  })
+  @ApiOkResponse({ type: AlbumListDto, description: '点赞图集分页列表' })
   async findLiked(@Query() query: ListAlbumsQueryDto, @Req() req: any) {
     return this.albumService.findLiked(query, req.user);
   }
 
   @Get(':id')
   @UseGuards(OptionalJwtAuthGuard)
-  @ApiOperation({ summary: '获取图集详情', description: '包含完整图片与标签；私有图集仅本人或审核员及以上可访问，其余返回 404' })
+  @ApiOperation({ summary: '获取图集详情', description: '包含完整图片与标签；私有、待评审、已驳回的图集仅本人或审核员及以上可访问，其余返回 404' })
   @ApiOkResponse({ type: AlbumDetailDto, description: '图集详情' })
-  @ApiNotFoundResponse({ description: '图集不存在，或私有图集对当前用户不可见' })
+  @ApiNotFoundResponse({ description: '图集不存在，或图集对当前用户不可见' })
   async findOne(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
     return this.albumService.findOne(id, req.user);
   }
@@ -185,6 +143,7 @@ export class AlbumController {
   }
 
   @Post(':id/unlock')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, MinRoleGuard)
   @MinRole(Role.ADMIN)
@@ -198,11 +157,15 @@ export class AlbumController {
   }
 
   @Post(':id/images')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: '向图集归档图片', description: '仅可归档已过审的图片；本人只能归档自己的图片' })
+  @ApiOperation({
+    summary: '向图集归档图片',
+    description: '可归档已过审图片，或图集创建者自己的待审图片；归档待审图片会把图集自动送进整集评审；已拒绝的图片不可归档',
+  })
   @ApiOkResponse({ type: AlbumDetailDto, description: '归档成功，返回图集详情' })
-  @ApiResponse({ status: 400, description: '图片不存在或未过审' })
+  @ApiResponse({ status: 400, description: '图片不存在、已被拒绝，或待审图片不属于图集创建者' })
   @ApiNotFoundResponse({ description: '图集不存在' })
   @ApiUnauthorizedResponse({ description: '未提供有效的 Token' })
   @ApiForbiddenResponse({ description: '无权修改该图集' })
@@ -223,6 +186,7 @@ export class AlbumController {
   }
 
   @Post(':id/like')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '点赞图集', description: '幂等：已点赞时重复调用仍返回当前点赞/收藏统计' })
@@ -242,6 +206,7 @@ export class AlbumController {
   }
 
   @Post(':id/favorite')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '收藏图集', description: '幂等：已收藏时重复调用仍返回当前统计' })
@@ -264,7 +229,7 @@ export class AlbumController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '举报图集', description: 'USER 及以上可举报；不能举报自己的图集；同一用户对同一图集仅可保留一条待核实举报' })
-  @ApiOkResponse({
+  @ApiCreatedResponse({
     description: '举报已提交',
     schema: {
       type: 'object',
@@ -285,23 +250,29 @@ export class AlbumController {
   }
 
   @Post(':id/submit-review')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: '重新提交图集评审', description: '仅图集所有者可提交；被驳回的图集重新进入待评审名单，不额外获得修改机会' })
   @ApiOkResponse({ type: AlbumDetailDto, description: '提交成功，返回图集详情' })
   @ApiForbiddenResponse({ description: '只有图集所有者可以提交评审' })
-  @ApiResponse({ status: 409, description: '图集已在待评审名单中' })
+  @ApiResponse({ status: 400, description: '图集未被驳回，无需重新提交' })
+  @ApiResponse({ status: 409, description: '图集已在待评审名单中，或状态已被其他操作变更' })
   async submitReview(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
     return this.albumService.submitReview(id, req.user);
   }
 
   @Post(':id/review')
+  @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, MinRoleGuard)
   @MinRole(Role.MODERATOR)
   @ApiOperation({
     summary: '整集评审',
-    description: '审核员及以上一次性评审图集中的全部待审图片，并给出图集评审结果；驳回必须提供原因',
+    description:
+      '审核员及以上一次性处置图集：待审图片随结果一起过审/驳回；驳回时可用 rejectImageIds 追加下架已过审图片；'
+      + '本次评审会把该图集上所有未结举报一并结案（已核实转 resolved，未核实转 dismissed）。'
+      + '图集内待审图片可在 GET /album-reviews/pending 中直接查看；驳回必须提供原因',
   })
   @ApiOkResponse({
     description: '评审完成，返回图集详情与本次处理的图片数量',
@@ -315,7 +286,8 @@ export class AlbumController {
       },
     },
   })
-  @ApiForbiddenResponse({ description: '不能审核自己的图集，或待审图片中包含自己上传的图片' })
+  @ApiForbiddenResponse({ description: '不能审核自己的图集，或待审图片/待下架图片中包含自己上传的图片' })
+  @ApiResponse({ status: 400, description: '驳回时未提供原因、rejectImageIds 不属于该图集，或通过评审时传入了 rejectImageIds' })
   @ApiResponse({ status: 409, description: '图集不在待评审名单中，或已被其他审核员处理' })
   async review(
     @Param('id', ParseUUIDPipe) id: string,

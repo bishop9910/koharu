@@ -96,31 +96,32 @@
 
 | 接口 | 权限 | 可见/可改范围 |
 |---|---|---|
-| `GET /api/albums`、`/api/albums/search` | 公开 | 游客：只看 `public`；登录：`public` + 自己的私有；**MODERATOR+ 看全部** |
-| `GET /api/albums/{id}` | 公开 | 私有图集仅本人或 MODERATOR+，其余 404（不是 403，避免探测存在性） |
+| `GET /api/albums`、`/api/albums/search` | 公开 | 游客：只看 `public` 且非 `pending`/`rejected`；登录：`public` + 自己的私有；**MODERATOR+ 看全部** |
+| `GET /api/albums/{id}` | 公开 | 私有、`pending`、`rejected` 图集仅本人或 MODERATOR+，其余 404（不是 403，避免探测存在性） |
 | `POST /api/albums` | USER+ | — |
 | `PATCH /api/albums/{id}` | 本人（未被锁定）或 `canManageTarget` | 改 `visibility` 额外要求 ADMIN+；管理员把别人的图集设为私有会同时 `locked=true` |
 | `DELETE /api/albums/{id}` | 本人（未被锁定）或 `canManageTarget` | 只删图集，不删图片 |
-| `POST /api/albums/{id}/images` | 本人或 `canManageTarget` | 只能归档已过审图片；本人只能归档自己的图片 |
+| `POST /api/albums/{id}/images` | 本人或 `canManageTarget` | 可归档已过审图片，或图集创建者自己的待审图片；归档待审图片自动进入整集评审；已拒绝图片不可归档；本人只能归档自己的图片 |
 | `DELETE /api/albums/{id}/images` | 同上 | 只解除关联 |
 | `POST /api/albums/{id}/unlock` | ADMIN+ 且 `canManageTarget`（对图集 owner 的角色） | 解锁并恢复 `public` |
-| `GET /api/albums/favorites`、`/api/albums/liked` | USER+ | 只返回自己的收藏 / 点赞记录，且会过滤掉当前已不可见的私有图集 |
-| `POST` / `DELETE /api/albums/{id}/like`、`/favorite` | USER+ | 幂等；私有图集对非本人、非 MODERATOR+ 一律 404 |
-| `POST /api/albums/{id}/reports` | USER+ | 不能举报自己的图集（400）；同一用户对同一图集已有 `pending` / `verified` 举报时 409 |
-| `POST /api/albums/{id}/submit-review` | 本人（owner） | 仅当图集为 `pending`（409，已在名单中）或 `rejected`（重新提交）时可用 |
-| `POST /api/albums/{id}/review` | MODERATOR+，且不能审自己拥有的图集（ADMIN+ 或已加入自审赦免名单时除外） | 整集评审；待审图片中含自己上传的图片也会拒绝 |
+| `GET /api/albums/favorites`、`/api/albums/liked` | USER+ | 只返回自己的收藏 / 点赞记录，且会过滤掉当前已不可见的私有、`pending`、`rejected` 图集 |
+| `POST` / `DELETE /api/albums/{id}/like`、`/favorite` | USER+ | 幂等；私有、`pending`、`rejected` 图集对非本人、非 MODERATOR+ 一律 404 |
+| `POST /api/albums/{id}/reports` | USER+ | 不能举报自己的图集（400）；同一用户对同一图集已有 `pending` / `verified` 举报时 409；`pending` / `rejected` 图集一律 404 |
+| `POST /api/albums/{id}/submit-review` | 本人（owner） | 仅 `rejected` 图集可重新提交；已在 `pending` 返回 409 |
+| `POST /api/albums/{id}/review` | MODERATOR+，且不能审自己拥有的图集（ADMIN+ 或已加入自审赦免名单时除外） | 整集评审；待审图片中含自己上传的图片也会拒绝；驳回时可用 `rejectImageIds` 下架本图集内已过审的图片 |
 | `GET /api/tags` | 公开 | — |
 | `POST /api/tags` | MODERATOR+ | 重名 409 |
 | `DELETE /api/tags/{id}` | ADMIN+ | 同时从所有图集移除该标签 |
 
 ### 图集举报与评审
 
-图集级审核是「举报驱动」的，和个人图片审核互不替代：
+图集可作为一次审核单元，有两个进入评审的入口，和个人图片审核互不替代：
 
-1. 任意 USER+ 可举报一个图集；同一图集同时只保留一条该用户的待处理举报。
-2. `MODERATOR+` 通过 `GET /api/album-reports` 收取举报，`POST /api/album-reports/{id}/verify` 核实后，举报置 `verified`、图集 `reviewStatus=pending`，进入 `GET /api/album-reviews/pending` 待评审名单；`POST /api/album-reports/{id}/dismiss` 则直接驳回举报。
+1. 任意 USER+ 可举报一个图集；同一图集同时只保留一条该用户的待处理举报。`MODERATOR+` 通过 `GET /api/album-reports` 收取举报，`POST /api/album-reports/{id}/verify` 核实后，举报置 `verified`、图集 `reviewStatus=pending`；`dismiss` 则直接驳回举报。
+2. 图集所有者也可以把**自己刚上传、还在待审**的图片归档进图集（`POST /api/albums/{id}/images`）。新增待审图片时，`none` / `approved` 的图集自动进入 `pending`，不需要额外提交；已驳回的图集仍由所有者调 `submit-review` 重新进入。
 3. 图集所有者本轮有**一次修改机会**（`reviewEditUsed` 记录）：`pending` 期间可改；若图集被驳回且修改机会已用掉，则不能再改，只能 `POST /api/albums/{id}/submit-review` 原样重新提交。
-4. `POST /api/albums/{id}/review` 是**整集评审**：一次请求批量处理该图集内所有 `status=pending` 的图片（通过→`approved`，驳回→`rejected` 并写入原因），同时把该图集已核实的举报置 `resolved`。
+4. `POST /api/albums/{id}/review` 是**整集评审**：一次请求批量处理该图集内所有 `status=pending` 的图片（通过→`approved`，驳回→`rejected` 并写入原因），同时把该图集所有未结举报结案（`verified`→`resolved`，`pending`→`dismissed`）；驳回时可额外传 `rejectImageIds`，把本图集内指定的已过审图片一并下架。`pending` / `rejected` 期间图集对非所有者、非 staff 隐藏；驳回后只有重新评审通过才会回到公开列表。
+5. 已经进入整集评审的图片不会出现在 `GET /api/images/pending`，单图审核队列与图集评审队列不重叠。
 
 ### 图集举报队列与待评审名单
 
