@@ -253,7 +253,7 @@ export class AlbumController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: '重新提交图集评审', description: '仅图集所有者可提交；被驳回的图集重新进入待评审名单，不额外获得修改机会' })
+  @ApiOperation({ summary: '重新提交图集评审', description: '仅图集所有者可提交；被驳回的图集重新进入待评审名单，并重置本次修改机会' })
   @ApiOkResponse({ type: AlbumDetailDto, description: '提交成功，返回图集详情' })
   @ApiForbiddenResponse({ description: '只有图集所有者可以提交评审' })
   @ApiResponse({ status: 400, description: '图集未被驳回，无需重新提交' })

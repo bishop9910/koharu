@@ -206,8 +206,12 @@ uploads/
 | 密码本身 | 只在 `adminInfo/info.json` 的 `library.password`（权限 0600），库里只有 bcrypt 哈希用于校验 |
 | 兼容旧数据 | 没有 `KHR1` 头的文件按「升级前的明文」处理；启动后 `encryptLegacyPlaintext()` 会后台把它们补加密 |
 | 改密码 | `activeVersion` +1，新旧密钥并存，后台分批重加密，服务不停；详见 `05-config-and-deploy.md` §6 |
-| 锁定态 | 进程启动时解不开密钥就进入锁定态：缩略图/下载/上传返回 `503`，`POST /api/library/unlock`（ADMIN+）解锁 |
+| 恢复密钥 | 初始化/改密码时生成 32 字节随机恢复密钥，用独立 KEK 再包裹全部数据密钥，明文写 `adminInfo/library-recovery.key`（0600）；`GET /api/library/status` 的 `recoveryKeyConfigured` 表示是否可用 |
+| 保底恢复 | 超级管理员 + 再认证：`POST /api/library/recover` 用恢复密钥解包 data key、换新图库密码，不重新加密文件；`POST /api/library/password/force` 在已解锁时强制改密；`POST /api/library/reset` 破坏性重置，旧图标记 `rejected`、保留密文文件 |
+| 锁定态 | 进程启动时解不开密钥就进入锁定态：缩略图/下载/上传返回 `503`；`POST /api/library/unlock`（ADMIN+）用图库密码解锁，恢复/重置仅 SUPER_ADMIN |
 | 对外行为 | 接口返回的始终是解密后的明文；`X-Content-MD5` 是**明文**的 MD5 |
+
+`adminInfo/info.json` 的 `library.password` 与 `library_secrets` 对不上时，进程没有任何材料能解出 data key——这是密文包裹本身，不是权限配置错误。恢复密钥必须在图库仍可解锁时生成并备份；两边都丢失时只能走破坏性重置。
 
 上传流程因此变成：`saveFile` 落盘 → `sharp` 读元数据（用内存里的 buffer，不读盘）→ 生成缩略图（写盘前加密）→ `sealFile` 把刚落盘的原图就地替换成密文 → 写入 DB。缩略图自愈时先 `decrypt` 原图再重建。
 

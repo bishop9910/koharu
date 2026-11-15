@@ -239,11 +239,22 @@ server:
 
 | 场景 | 操作 |
 |---|---|
-| 首次启动 | 自动生成 20 字符随机密码，写进 `adminInfo/info.json` 的 `library.password`，同时把数据密钥包裹后存 `library_secrets` 表 |
+| 首次启动 | 自动生成 20 字符随机密码，写进 `adminInfo/info.json` 的 `library.password`；同时生成恢复密钥，写 `adminInfo/library-recovery.key`，并把数据密钥分别用密码 KEK 与恢复密钥 KEK 包裹后存 `library_secrets` 表 |
 | 重启 | 从 `adminInfo/info.json` 读回密码自动解锁；文件缺失或哈希对不上则进入锁定态（`GET /api/library/status` 的 `unlocked=false`），缩略图/下载/上传返回 `503` |
-| 锁定后自救 | `POST /api/library/unlock`，body `{ "password": "…" }`，需要 ADMIN+ |
-| 改密码 | `POST /api/library/password`，body `{ "oldPassword": "…", "newPassword": "…" }`，需要 ADMIN+ |
-| 忘记密码 | 没有后门。只能用旧密码解锁后改，或删掉 `library_secrets` 全部行 + `adminInfo` 里的 `library` 键让服务重新初始化——后者会让**已加密的旧图片永远解不开**，只能连 `uploads/images` 一起清掉 |
+| 锁定后自救（有原密码） | `POST /api/library/unlock`，body `{ "password": "…" }`，需要 ADMIN+ |
+| 锁定后自救（有恢复密钥） | `POST /api/library/recover`，body `{ "recoveryKey": "…", "newPassword": "…" }`，需要 SUPER_ADMIN + `X-Reauth-Token`；只重新包裹数据密钥，不重加密图片 |
+| 已解锁但忘了旧密码 | `POST /api/library/password/force`，body `{ "newPassword": "…" }`，需要 SUPER_ADMIN + 再认证；旧密码立即失效，图片不重加密 |
+| 轮换恢复密钥 | `POST /api/library/recovery-key`，需要 SUPER_ADMIN + 再认证；返回的明文只出现一次，旧恢复密钥立即失效 |
+| 改密码 | `POST /api/library/password`，body `{ "oldPassword": "…", "newPassword": "…" }`，需要 ADMIN+；成功后会轮换恢复密钥 |
+| 两边都丢失 | 没有非破坏性后门。用 `POST /api/library/reset`（`confirm: "RESET LIBRARY"`，需要 SUPER_ADMIN + 再认证）重建图库；旧 `library_secrets` 删除，所有图片标记 `rejected`、缩略图路径清空，**旧密文文件保留但永远解不开**，需要手工清理 `uploads/images` |
+
+当前实例已经锁死、也没有原密码时，按下面顺序处理：
+
+1. 部署新版本并执行 `pnpm migration:run`（新增 `recoverySalt` / `recoveryHash` / `recoveryKeys` 三列）。
+2. 以 `SUPER_ADMIN` 登录，`GET /api/library/status` 确认 `unlocked=false`；先 `POST /api/auth/verify-password` 拿 `X-Reauth-Token`。
+3. 调 `POST /api/library/reset`，body `{ "confirm": "RESET LIBRARY", "newPassword": "…" }`；此时图库是锁定态，不需要 `force`。
+4. 从 `adminInfo/info.json` 的 `library.password` 读取并保存新图库密码，同时备份 `adminInfo/library-recovery.key`；旧图片已全部标记为不可用，按需清理磁盘。
+5. 如果实例其实还能正常解锁，只是担心未来对不上：先调 `POST /api/library/recovery-key` 生成/轮换恢复密钥并异地备份，不要重置。
 
 改密码的执行顺序（`LibraryService.changePassword`）：
 

@@ -151,11 +151,15 @@
 
 | 接口 | 权限 |
 |---|---|
-| `GET /api/library/status` | 公开（只暴露 `bootstrapped` / `unlocked` / 版本与轮转进度，不含密码材料） |
+| `GET /api/library/status` | 公开（只暴露 `bootstrapped` / `unlocked` / `recoveryKeyConfigured` / 版本与轮转进度，不含密码材料） |
 | `POST /api/library/password` | **ADMIN+**（改密码会重加密全库图片） |
 | `POST /api/library/unlock` | **ADMIN+** |
+| `POST /api/library/recover` | **SUPER_ADMIN + 再认证**（恢复密钥非破坏恢复） |
+| `POST /api/library/password/force` | **SUPER_ADMIN + 再认证**（已解锁时强制改密） |
+| `POST /api/library/recovery-key` | **SUPER_ADMIN + 再认证**（轮换恢复密钥） |
+| `POST /api/library/reset` | **SUPER_ADMIN + 再认证**（破坏性重置） |
 
-`MODERATOR` 能审核图片，但**不能**碰图库密码：它是整个图库的加密根，泄露等于泄露全部原图。
+`MODERATOR` 能审核图片，但**不能**碰图库密码：它是整个图库的加密根，泄露等于泄露全部原图。`ADMIN` 可以改密码/解锁；只有 `SUPER_ADMIN` 能使用恢复密钥、强制改密和重置，因为这三项都能绕过原图库密码。
 
 ### 自审赦免名单
 

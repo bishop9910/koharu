@@ -50,6 +50,22 @@ export class LibrarySecret {
   @Column({ type: 'jsonb', default: () => "'[]'" })
   keys: WrappedDataKey[];
 
+  @ApiProperty({ description: '恢复密钥的 scrypt 盐值 (base64)，旧版本为空', nullable: true })
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  recoverySalt: string | null;
+
+  @ApiProperty({ description: '恢复密钥的 bcrypt 哈希，用于校验恢复密钥', nullable: true })
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  recoveryHash: string | null;
+
+  @ApiProperty({
+    description: '用恢复密钥包裹的全部数据密钥（按版本），与 keys 结构相同',
+    type: 'array',
+    items: { type: 'object' },
+  })
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  recoveryKeys: WrappedDataKey[];
+
   @ApiProperty({ description: '密钥轮转状态', enum: ['idle', 'running', 'failed'], default: 'idle' })
   @Column({ type: 'varchar', length: 16, default: 'idle' })
   rotationStatus: LibraryRotationStatus;

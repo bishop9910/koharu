@@ -11,7 +11,13 @@ import {
 } from '@nestjs/swagger';
 import { LibraryService } from './library.service.js';
 import { ChangeLibraryPasswordDto, UnlockLibraryDto } from './dto/change-library-password.dto.js';
+import {
+  ForceLibraryPasswordDto,
+  RecoverLibraryDto,
+  ResetLibraryDto,
+} from './dto/library-recovery.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard.js';
+import { ReauthGuard } from '../auth/guards/reauth.guard.js';
 import { MinRole, MinRoleGuard } from '../common/guards/role.guard.js';
 import { Role } from '../enums/role.enum.js';
 
@@ -21,6 +27,10 @@ const statusSchema = {
     bootstrapped: { type: 'boolean', description: '是否已经初始化图库密码' },
     unlocked: { type: 'boolean', description: '服务端当前是否持有可用数据密钥' },
     activeVersion: { type: 'number', description: '当前活跃的数据密钥版本' },
+    recoveryKeyConfigured: {
+      type: 'boolean',
+      description: '是否已配置恢复密钥；为 false 时 /library/recover 不可用',
+    },
     rotation: {
       type: 'object',
       properties: {
@@ -108,5 +118,137 @@ export class LibraryController {
   @ApiForbiddenResponse({ description: '权限不足：需要 ADMIN 及以上角色' })
   unlock(@Body() dto: UnlockLibraryDto) {
     return this.libraryService.unlock(dto.password);
+  }
+
+  /**
+   * 用恢复密钥解锁并更新图库密码
+   * POST /library/recover
+   */
+  @Post('recover')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MinRoleGuard, ReauthGuard)
+  @MinRole(Role.SUPER_ADMIN)
+  @ApiOperation({
+    summary: '用恢复密钥解锁并更新密码 (超级管理员)',
+    description:
+      '当 adminInfo/info.json 中的图库密码丢失或与数据库不一致、进程已经锁定时使用。' +
+      '恢复密钥在初始化/改密码时生成，保存在 adminInfo/library-recovery.key（权限 0600）。' +
+      '不重加密图片：数据密钥本身不变，只是用新密码重新包裹。需要 X-Reauth-Token。',
+  })
+  @ApiOkResponse({
+    description: '图库已解锁，密码已更新',
+    schema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', example: '图库已通过恢复密钥解锁，密码已更新' },
+        activeVersion: { type: 'number', example: 1 },
+        recoveryKeyConfigured: { type: 'boolean', example: true },
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: '未配置恢复密钥 / 恢复密钥不正确 / 与当前图库不匹配' })
+  @ApiUnauthorizedResponse({ description: '未登录、Access Token 无效或缺少再认证票据' })
+  @ApiForbiddenResponse({ description: '权限不足：需要 SUPER_ADMIN' })
+  recover(@Body() dto: RecoverLibraryDto) {
+    return this.libraryService.recoverWithKey(dto.recoveryKey, dto.newPassword);
+  }
+
+  /**
+   * 运行中强制改密（不需要旧密码）
+   * POST /library/password/force
+   */
+  @Post('password/force')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MinRoleGuard, ReauthGuard)
+  @MinRole(Role.SUPER_ADMIN)
+  @ApiOperation({
+    summary: '运行中强制改密 (超级管理员)',
+    description:
+      '只在图库当前已解锁时可用：服务内存里已有数据密钥，直接把同一批数据密钥用新密码重新包裹，' +
+      '不需要旧密码，也不重加密图片。若进程已经锁定，请改用 /library/recover 或 /library/reset。需要 X-Reauth-Token。',
+  })
+  @ApiOkResponse({
+    description: '密码已强制更新',
+    schema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', example: '图库密码已强制更新；旧密码立即失效，图片文件未重新加密' },
+        activeVersion: { type: 'number', example: 2 },
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: '图库处于锁定状态或没有可用数据密钥' })
+  @ApiUnauthorizedResponse({ description: '未登录、Access Token 无效或缺少再认证票据' })
+  @ApiForbiddenResponse({ description: '权限不足：需要 SUPER_ADMIN' })
+  forceChangePassword(@Body() dto: ForceLibraryPasswordDto) {
+    return this.libraryService.forceChangePassword(dto.newPassword);
+  }
+
+  /**
+   * 重新生成恢复密钥
+   * POST /library/recovery-key
+   */
+  @Post('recovery-key')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MinRoleGuard, ReauthGuard)
+  @MinRole(Role.SUPER_ADMIN)
+  @ApiOperation({
+    summary: '重新生成恢复密钥 (超级管理员)',
+    description:
+      '仅在已解锁时可用。新恢复密钥只在本响应中返回一次，同时写入 adminInfo/library-recovery.key；' +
+      '旧恢复密钥立即失效。需要 X-Reauth-Token。',
+  })
+  @ApiOkResponse({
+    description: '恢复密钥已重新生成',
+    schema: {
+      type: 'object',
+      properties: {
+        recoveryKey: { type: 'string', description: '新的恢复密钥，仅返回一次' },
+        path: { type: 'string', example: 'D:\\...\\adminInfo\\library-recovery.key' },
+        message: { type: 'string' },
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: '图库处于锁定状态' })
+  @ApiUnauthorizedResponse({ description: '未登录、Access Token 无效或缺少再认证票据' })
+  @ApiForbiddenResponse({ description: '权限不足：需要 SUPER_ADMIN' })
+  rotateRecoveryKey() {
+    return this.libraryService.rotateRecoveryKey();
+  }
+
+  /**
+   * 破坏性重置图库
+   * POST /library/reset
+   */
+  @Post('reset')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, MinRoleGuard, ReauthGuard)
+  @MinRole(Role.SUPER_ADMIN)
+  @ApiOperation({
+    summary: '破坏性重置图库 (超级管理员)',
+    description:
+      '删除旧密钥材料并生成全新图库密码/数据密钥。旧图片文件保留，但永远无法解密，统一标记为 rejected。' +
+      '图库当前已解锁时必须显式传 force=true。需要 X-Reauth-Token。',
+  })
+  @ApiOkResponse({
+    description: '图库已重置',
+    schema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', example: '图库已重置，旧图片已标记为不可用；请保存新的图库密码和恢复密钥' },
+        activeVersion: { type: 'number', example: 1 },
+        resetImages: { type: 'boolean', example: true },
+      },
+    },
+  })
+  @ApiBadRequestResponse({ description: '当前已解锁但未传 force=true，或确认字符串不正确' })
+  @ApiUnauthorizedResponse({ description: '未登录、Access Token 无效或缺少再认证票据' })
+  @ApiForbiddenResponse({ description: '权限不足：需要 SUPER_ADMIN' })
+  reset(@Body() dto: ResetLibraryDto) {
+    return this.libraryService.resetLibrary(dto.newPassword, dto.force === true);
   }
 }

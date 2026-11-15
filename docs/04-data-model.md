@@ -170,12 +170,15 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `passwordHash` | varchar(255) | bcrypt(图库密码)，只用于校验「旧密码对不对」 |
 | `activeVersion` | int，默认 1 | 当前数据密钥版本，每次改密码 +1 |
 | `keys` | jsonb | `[{ version, wrappedKey }]`：数据密钥被「密码派生的 KEK」用 AES-256-GCM 包裹后的 base64 |
+| `recoverySalt` | varchar(64) 可空 | 恢复密钥的 scrypt 盐（base64） |
+| `recoveryHash` | varchar(255) 可空 | bcrypt(恢复密钥)，只用于校验恢复密钥是否正确 |
+| `recoveryKeys` | jsonb，默认 `[]` | `[{ version, wrappedKey }]`：数据密钥被「恢复密钥派生的 KEK」再包裹一份 |
 | `rotationStatus` | varchar(16) | `idle` / `running` / `failed` |
 | `rotationTotal` / `rotationDone` | int | 后台重加密的进度 |
 | `rotationError` | varchar(500) 可空 | 失败原因 |
 | `createdAt` / `updatedAt` | timestamp | |
 
-这两个列必须显式写 `type`（`varchar`）：TS 的联合类型（`string | null`、字符串字面量联合）在 `emitDecoratorMetadata` 里退化成 `Object`，TypeORM 无法推断列类型。
+`recoverySalt` / `recoveryHash` 这类可空字符串列必须显式写 `type`（`varchar`）：TS 的联合类型（`string | null`、字符串字面量联合）在 `emitDecoratorMetadata` 里退化成 `Object`，TypeORM 无法推断列类型。
 
 ### 2.10 `album_likes`
 
@@ -378,3 +381,15 @@ CREATE TABLE "user_sessions" (
 );
 CREATE INDEX "IDX_user_sessions_userId" ON "user_sessions" ("userId");
 ```
+
+### 6.2 0.1.4 增量迁移（`1763000002000-AddLibraryRecovery`）
+
+图库恢复密钥所需的列；迁移会先 `hasColumn` 检查，开发库被 `synchronize` 提前建过也不会报错。
+
+```sql
+ALTER TABLE library_secrets ADD COLUMN "recoverySalt" varchar(64);
+ALTER TABLE library_secrets ADD COLUMN "recoveryHash" varchar(255);
+ALTER TABLE library_secrets ADD COLUMN "recoveryKeys" jsonb NOT NULL DEFAULT '[]'::jsonb;
+```
+
+旧实例升级后这三列留空，`GET /api/library/status` 的 `recoveryKeyConfigured=false`；第一次用图库密码正常解锁（或调用 `POST /api/library/recovery-key`）后才会生成恢复密钥。

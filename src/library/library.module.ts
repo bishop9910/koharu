@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { LibrarySecret } from '../entities/library-secret.entity.js';
 import { Image } from '../entities/image.entity.js';
+import { User } from '../entities/user.entity.js';
 import { LibraryService } from './library.service.js';
 import { LibraryCryptoService } from './library-crypto.service.js';
 import { LibraryController } from './library.controller.js';
@@ -12,7 +13,7 @@ import { LibraryController } from './library.controller.js';
  * 自身只依赖实体与全局 FileModule，不反向 import ImageModule，避免循环依赖。
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([LibrarySecret, Image])],
+  imports: [TypeOrmModule.forFeature([LibrarySecret, Image, User])],
   controllers: [LibraryController],
   providers: [LibraryService, LibraryCryptoService],
   exports: [LibraryService, LibraryCryptoService],

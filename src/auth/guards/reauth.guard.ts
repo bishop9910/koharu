@@ -1,8 +1,10 @@
 // src/auth/guards/reauth.guard.ts
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { User } from '../../entities/user.entity.js';
 import { JwtPayload } from '../interfaces/jwt-payload.interface.js';
-import { UserService } from '../../user/user.service.js';
 import { SessionService } from '../session.service.js';
 
 /**
@@ -19,7 +21,8 @@ import { SessionService } from '../session.service.js';
 export class ReauthGuard implements CanActivate {
   constructor(
     private readonly jwtService: JwtService,
-    private readonly userService: UserService,
+    @InjectRepository(User)
+    private readonly userRepository: Repository<User>,
     private readonly sessionService: SessionService,
   ) {}
 
@@ -54,7 +57,10 @@ export class ReauthGuard implements CanActivate {
     }
 
     // 改密码/改角色后旧票据立即失效，避免票据在有效期内被继续使用
-    const currentUser = await this.userService.findByIdForAuth(user.id);
+    const currentUser = await this.userRepository.findOne({
+      where: { id: user.id },
+      select: { id: true, tokenVersion: true },
+    });
     if (!currentUser || (payload.ver ?? 0) !== (currentUser.tokenVersion ?? 0)) {
       throw new UnauthorizedException('再认证票据已失效，请重新验证密码');
     }

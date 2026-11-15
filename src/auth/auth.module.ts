@@ -13,6 +13,7 @@ import { UserModule } from '../user/user.module.js';
 import { SecurityModule } from '../common/security/security.module.js';
 import { PassportModule } from '@nestjs/passport'
 import { UserSession } from '../entities/user-session.entity.js';
+import { User } from '../entities/user.entity.js';
 
 const INSECURE_FALLBACK_SECRET = 'default_secret';
 
@@ -20,7 +21,7 @@ const INSECURE_FALLBACK_SECRET = 'default_secret';
 @Module({
   imports: [
     UserModule, // 引入 UserModule 以使用 UserService
-    TypeOrmModule.forFeature([UserSession]),
+    TypeOrmModule.forFeature([UserSession, User]),
     SecurityModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],

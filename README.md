@@ -321,11 +321,15 @@ auth:
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| GET | `/library/status` | 图库是否解锁、密钥版本、重加密进度 | 公开 |
+| GET | `/library/status` | 图库是否解锁、恢复密钥是否配置、密钥版本、重加密进度 | 公开 |
 | POST | `/library/password` | 修改图库密码（`{ oldPassword, newPassword }`），触发后台重加密 | ADMIN+ |
 | POST | `/library/unlock` | 锁定态下用图库密码解锁（`{ password }`） | ADMIN+ |
+| POST | `/library/recover` | 用恢复密钥解包 data key 并换新密码（`{ recoveryKey, newPassword }`），不重加密文件 | SUPER_ADMIN + 再认证 |
+| POST | `/library/password/force` | 已解锁时强制改密（`{ newPassword }`），不需要旧密码 | SUPER_ADMIN + 再认证 |
+| POST | `/library/recovery-key` | 轮换恢复密钥，明文只返回一次 | SUPER_ADMIN + 再认证 |
+| POST | `/library/reset` | 破坏性重置（`{ confirm: "RESET LIBRARY", newPassword, force? }`），旧图标记 rejected | SUPER_ADMIN + 再认证 |
 
-> 图库密码是图片静态加密的根，初始化时随机生成并写入 `adminInfo/info.json` 的 `library.password`；数据库里只有 bcrypt 哈希与被密码包裹的数据密钥。改密码不需要停服，详见 [docs/05-config-and-deploy.md](docs/05-config-and-deploy.md)。
+> 图库密码是图片静态加密的根，初始化时随机生成并写入 `adminInfo/info.json` 的 `library.password`；数据库里只有 bcrypt 哈希与被密码包裹的数据密钥。恢复密钥写在 `adminInfo/library-recovery.key`，用于密码文件与数据库对不上时非破坏恢复；两边都丢失只能重置。改密码不需要停服，详见 [docs/05-config-and-deploy.md](docs/05-config-and-deploy.md)。
 
 ### albums（图集归档）
 
@@ -439,7 +443,7 @@ auth:
 | [docs/05-config-and-deploy.md](./docs/05-config-and-deploy.md) | 配置全键、构建启动、日志、图库密码运维、反向代理、上线检查清单 |
 | [docs/06-errors.md](./docs/06-errors.md) | 错误体、状态码语义、逐端点错误文案、重试建议 |
 | [docs/07-changes.md](./docs/07-changes.md) | 近期改动与已知限制 |
-| [docs/openapi.json](./docs/openapi.json) / [docs/openapi.yaml](./docs/openapi.yaml) | 从运行中的服务导出的 OpenAPI 3.0 规格（当前文件为 55 path / 69 operation / 44 schema，接口变动后需重新导出） |
+| [docs/openapi.json](./docs/openapi.json) / [docs/openapi.yaml](./docs/openapi.yaml) | 从运行中的服务导出的 OpenAPI 3.0 规格（当前文件为 59 path / 73 operation / 47 schema，接口变动后需重新导出） |
 
 ---
 
@@ -459,8 +463,8 @@ auth:
 9. **未过审内容可见范围**：未过审（`pending` / `rejected`）的图片详情、缩略图仅上传者本人与 `MODERATOR+` 可见；公开详情统一返回脱敏投影（`ImageResponseDto`），不含 `path`、`uploaderIp`、`reviewedBy`。
 10. **登录失败频控**：`POST /auth/login` 按用户名（默认 15 分钟 5 次）与 IP（默认 15 分钟 20 次）双桶计数，超额返回 `429` 并带 `retryAfterMs`，封禁期内不再查库、不再做 bcrypt 比对（也避免借响应差异探测用户名是否存在）。计数在进程内存中，多实例部署时各自计数，需要全局一致请接入 Redis；阈值见 `auth.login_throttle`。
 11. **唯一性冲突**：`POST /users` 与 `PATCH /users/:id` 在写入前检查用户名/邮箱是否被占用（含软删除用户，避免撞唯一索引），冲突返回 `409` 而不是 PostgreSQL 约束错误包装成的 `500`。
-12. **静态加密（图库密码）**：原图与缩略图以 AES-256-GCM 落盘（文件头 `KHR1` + 版本号），数据密钥由「图库密码 → scrypt → KEK」包裹后存 `library_secrets`。磁盘被拷走也拿不到可读图片；密码本身只写 `adminInfo/info.json`（`0600`），库里只有 bcrypt 哈希。初始密码随首次启动生成，服务会打一条日志；`adminInfo/` 不可写时请立刻抄下日志里的密码。
-13. **改密码不停服**：`POST /library/password` 会生成新版本密钥、立即切换活跃版本，再后台分批重加密全部原图与重建缩略图；期间新旧版本都能读，进度见 `GET /library/status` 的 `rotation`。解不开密钥时进入锁定态（`503`），用 `POST /library/unlock`（ADMIN+）恢复。
+12. **静态加密（图库密码）**：原图与缩略图以 AES-256-GCM 落盘（文件头 `KHR1` + 版本号），数据密钥由「图库密码 → scrypt → KEK」包裹后存 `library_secrets`；另有一份用恢复密钥 KEK 包裹的副本。磁盘被拷走也拿不到可读图片；密码本身只写 `adminInfo/info.json`（`0600`），恢复密钥写 `adminInfo/library-recovery.key`（`0600`），库里只有 bcrypt 哈希。初始密码随首次启动生成，服务会打一条日志；`adminInfo/` 不可写时请立刻抄下日志里的密码。
+13. **改密码不停服**：`POST /library/password` 会生成新版本密钥、立即切换活跃版本，再后台分批重加密全部原图与重建缩略图；期间新旧版本都能读，进度见 `GET /library/status` 的 `rotation`。解不开密钥时进入锁定态（`503`），用 `POST /library/unlock`（ADMIN+）或 `POST /library/recover`（SUPER_ADMIN + 再认证，带恢复密钥）恢复；已锁死且没有原密码/恢复密钥时只能 `POST /library/reset`，旧图会永久不可解密。
 14. **图片完整性**：`ImageResponseDto` 的 `md5` 与下载响应的 `X-Content-MD5` 都是**明文**的 MD5，前端可在流式下载后自行比对；下载接口也会在服务端校验，不符返回 `500`。
 
 ---

@@ -120,6 +120,37 @@ export class LibraryCryptoService {
     this.logger.log(`图库密钥已解锁，共 ${unlocked.size} 代，当前版本 v${this.activeVersion}`);
   }
 
+  /**
+   * 用任意 KEK 批量解包包裹密钥，不改变当前解锁状态。
+   * 用于「恢复密钥」先验证再切换，避免验证失败时把内存里的旧密钥清掉。
+   */
+  unwrapAll(wrappedKeys: WrappedDataKey[], kek: Buffer): Map<number, Buffer> {
+    const unwrapped = new Map<number, Buffer>();
+    for (const item of wrappedKeys) {
+      try {
+        unwrapped.set(item.version, this.unwrapKey(item.wrappedKey, kek));
+      } catch {
+        this.logger.warn(`数据密钥 v${item.version} 用该 KEK 解包失败，已跳过`);
+      }
+    }
+    return unwrapped;
+  }
+
+  /** 已解包数据密钥的副本，用于重新包裹；调用方不得长期持有。 */
+  getKeys(): Map<number, Buffer> {
+    return new Map(this.keys);
+  }
+
+  /** 直接用已解包的数据密钥进入解锁状态（恢复密钥 / 强制改密后调用）。 */
+  loadKeys(keys: Map<number, Buffer>, activeVersion: number): void {
+    if (keys.size === 0) {
+      throw new Error('没有可加载的数据密钥');
+    }
+    this.keys = new Map(keys);
+    this.activeVersion = keys.has(activeVersion) ? activeVersion : Math.max(...keys.keys());
+    this.logger.log(`图库密钥已加载，共 ${this.keys.size} 代，当前版本 v${this.activeVersion}`);
+  }
+
   /** 轮转中新增一代密钥（不清空旧密钥，旧文件还要用旧密钥读）。 */
   addKey(version: number, dataKey: Buffer, activeVersion = version): void {
     this.keys.set(version, dataKey);

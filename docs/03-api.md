@@ -1,6 +1,6 @@
 # 03 · 接口参考
 
-本文按模块列出全部 **69 个操作**。机器可读版本见 [openapi.json](openapi.json) / [openapi.yaml](openapi.yaml)（由运行中的服务导出，与本表同源；当前为 55 path / 69 operation / 44 schema，接口变动后需重新导出）。
+本文按模块列出全部 **73 个操作**。机器可读版本见 [openapi.json](openapi.json) / [openapi.yaml](openapi.yaml)（由运行中的服务导出，与本表同源；当前为 59 path / 73 operation / 47 schema，接口变动后需重新导出）。
 
 - 接口前缀、UUID 要求、分页、错误体等全局约定见 [README.md](README.md#全局约定)。
 - 权限层级与矩阵见 [02-auth-and-permissions.md](02-auth-and-permissions.md)。
@@ -205,12 +205,20 @@
 | GET | `/api/library/status` | 公开 | `LibraryStatus` |
 | POST | `/api/library/password` | ADMIN+ | `LibraryStatus`（含 `message`） |
 | POST | `/api/library/unlock` | ADMIN+ | `LibraryStatus` |
+| POST | `/api/library/recover` | SUPER_ADMIN + 再认证 | `LibraryStatus` + `message` |
+| POST | `/api/library/password/force` | SUPER_ADMIN + 再认证 | `LibraryStatus` + `message` |
+| POST | `/api/library/recovery-key` | SUPER_ADMIN + 再认证 | `{ recoveryKey, path, message }`（明文仅一次） |
+| POST | `/api/library/reset` | SUPER_ADMIN + 再认证 | `LibraryStatus` + `message` |
 
-`LibraryStatus`：`{ bootstrapped, unlocked, activeVersion, rotation: { status, total, done, error } }`。
+`LibraryStatus`：`{ bootstrapped, unlocked, activeVersion, recoveryKeyConfigured, rotation: { status, total, done, error } }`。
 
 - `unlocked=false` 时，缩略图、原图下载、图片上传都会返回 `503`，提示管理员先解锁。
 - `POST /api/library/password` 的 body 是 `{ oldPassword, newPassword }`（新密码 8–128 字符）。成功后 `activeVersion` 加一，后台逐个把原图重新加密，期间服务照常读写。
 - `POST /api/library/unlock` 的 body 是 `{ password }`。进程重启后若 `adminInfo/info.json` 里没有可用密码（例如被清掉或换了机器），用它手工解锁。
+- `POST /api/library/recover` 的 body 是 `{ recoveryKey, newPassword }`。恢复密钥在初始化/改密码时写入 `adminInfo/library-recovery.key`，也可通过 `POST /api/library/recovery-key` 轮换；恢复只重新包裹数据密钥、不重加密图片文件，旧密码立即失效。
+- `POST /api/library/password/force` 的 body 是 `{ newPassword }`。仅在图库已解锁时可用，不需要旧密码；改完后旧密码立即失效，但图片文件不会重新加密。
+- `POST /api/library/reset` 的 body 是 `{ confirm: "RESET LIBRARY", newPassword, force? }`。图库已解锁时必须显式 `force: true`；重置会删除旧 `library_secrets`、生成新图库密码，并把全部图片标记为 `rejected`、清空缩略图路径。旧密文文件保留，但永远无法解密。
+- 后四个接口都需要 `X-Reauth-Token`（`POST /api/auth/verify-password` 签发），且仅 `SUPER_ADMIN` 可用。
 - 图库密码只有 `ADMIN` 及以上能改；密码本体只存在于 `adminInfo/info.json`（权限 `0600`），数据库里只有它的 bcrypt 哈希和「被密码包裹的数据密钥」。
 
 ### 1.9 自审赦免 `/api/review-exemptions`

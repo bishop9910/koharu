@@ -188,7 +188,7 @@
 | 头像拒绝原因持久化 | `avatar_submissions` 新增 `rejectReason`，通过/拒绝都保留投稿行；新增 `GET /avatars/{userId}/submission` 给本人/审核员查最近一次投稿与原因 |
 | 举报可定位到单张图片 | `album_reports` 新增可空 `imageId`（外键 `ON DELETE SET NULL`）；`POST /albums/{id}/reports` 可带 `imageId`，同图集/同图片分别去重 |
 | 点赞/收藏计数落库 | `albums` 新增 `likeCount`/`favoriteCount`，点赞/取消在事务内同时改关系表与计数；迁移会回填已有数据 |
-| 可选游标分页 | `GET /albums`、`GET /images` 新增 `cursor` 参数与 `nextCursor` 响应；传游标时忽略 `page`，其余列表仍用 `page`/`limit` |
+| 可选游标分页 | `GET /albums`、`GET /images` 新增 `cursor` 参数与 `nextCursor` 响应；传游标时忽略 `page`（2.8 已把 cursor 扩展到所有分页列表） |
 | 整集评审支持逐张结论 | `ReviewAlbumDto.imageDecisions`：只对待审图片生效，未列出的沿用整集 `status`；与 `rejectImageIds`（已过审图片连带下架）互不重叠 |
 | 重新提交重置修改机会 | `submitReview` 把 `reviewEditUsed` 置回 `false`，所有者在新一轮评审中仍可改一次；避免驳回后因已用过修改机会而只能原样提交 |
 | `trust proxy` 与 CORS 配置 | `server.trust_proxy`（Nginx 后设 1）与 `server.cors_origins` 白名单；仅白名单非空时启用 CORS |
@@ -217,6 +217,19 @@
 | 文档 | README、README_deploy、docs/05 的 Windows 打包章节替换为发布包流程；OpenAPI 无接口变化，未重导 |
 | 版本号 | 项目版本统一为 `0.1.4`；0.1.4 不新增表/接口，沿用 0.1.3 的迁移 |
 
+## 2.10 图库保底解锁（A + A0 + B，本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| 恢复密钥托管 | 初始化/改密码时生成 32 字节恢复密钥，独立 scrypt KEK 再包裹全部数据密钥；明文写 `adminInfo/library-recovery.key`（0600），库里存 `recoverySalt`、bcrypt `recoveryHash`、`recoveryKeys` |
+| 非破坏恢复 | `POST /library/recover`：SUPER_ADMIN + 再认证，用恢复密钥解包 data key、换新图库密码；只重新包裹密钥，不重加密文件 |
+| 运行中强制改密 | `POST /library/password/force`：SUPER_ADMIN + 再认证，图库已解锁时不需要旧密码；旧密码立即失效，图片不重加密 |
+| 恢复密钥轮换 | `POST /library/recovery-key`：SUPER_ADMIN + 再认证，明文只返回一次；旧恢复密钥失效 |
+| 破坏性重置 | `POST /library/reset`：SUPER_ADMIN + 再认证，`confirm: "RESET LIBRARY"`；已解锁时需 `force: true`；删旧 `library_secrets`、生成新密钥，图片标记 `rejected`、缩略图路径清空，密文文件保留但不可解密 |
+| 旧实例升级 | 新增迁移 `1763000002000-AddLibraryRecovery`；升级后三列留空，`recoveryKeyConfigured=false`，第一次正常解锁后自动补建恢复密钥 |
+| 修改密码同时重包旧密钥 | `changePassword` 把旧版本数据密钥也用新 KEK 重新包裹，避免轮转中途重启后新密码解不开旧版本文件 |
+| Swagger / OpenAPI 同步 | 新增 4 个端点、3 个 DTO 与 `recoveryKeyConfigured`；`docs/openapi.*` 重导为 59 path / 73 operation / 47 schema |
+
 ## 3. 未做 / 已知限制
 
 | 项 | 说明 |
@@ -228,3 +241,6 @@
 | 游标的跨页一致性 | 所有列表都支持 `cursor`，但游标只编码排序键 + id，不是数据库快照；翻页期间新增/删除数据仍可能漏项或重项，和偏移分页一样 |
 | 整集评审的结论粒度 | `imageDecisions` 可逐张给结论，但仍是一次请求一次性提交；不支持「先审一部分、稍后继续」的草稿态 |
 | 图片级举报的处置范围 | `imageId` 现在会单独把图片送入单图待审队列并由单图审核结案；但图集级举报仍以整集为处置单元，不会逐张拆分 |
+| 恢复密钥也必须备份 | 恢复密钥与 `adminInfo` 同目录；如果整个 `adminInfo/` 丢失、恢复密钥也没异地备份，且原图库密码不可用，仍然只能破坏性重置 |
+| 重置不自动清理密文 | `POST /library/reset` 只删除 `library_secrets`、把图片标记为 `rejected` 并清空缩略图路径；旧密文文件仍占磁盘，需要手工清理 `uploads/images` |
+| 旧实例升级后第一次解锁才生成恢复密钥 | 已锁死且没有原密码的实例无法补建恢复密钥，只能先重置；恢复密钥只能保护「未来」的密码不一致 |
