@@ -1,6 +1,8 @@
 // 构建 Node.js 运行包：release/koharu-<version>/
 // 用法：node scripts/package-release.mjs [--no-build]
 // 产物只含编译后的 dist、运行时配置目录、生产 package.json 与 lockfile；
+// 若仓库根目录存在 front_dist/dist（或 front_dist 本身含 index.html），
+// 会复制到发布包的 frontend/dist 下。
 // 服务器上执行 pnpm install --prod 后 node dist/main.js 即可运行。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -61,6 +63,23 @@ for (const dir of [
   'frontend/dist',
 ]) {
   emptyDir(dir);
+}
+
+step('复制前端 dist');
+const frontendCandidates = [
+  { src: path.join(root, 'front_dist', 'dist'), label: 'front_dist/dist' },
+  { src: path.join(root, 'front_dist'), label: 'front_dist' },
+  { src: path.join(root, 'frontend_dist', 'dist'), label: 'frontend_dist/dist' },
+  { src: path.join(root, 'frontend_dist'), label: 'frontend_dist' },
+];
+const frontendSource = frontendCandidates.find(({ src }) => fs.existsSync(src));
+if (frontendSource) {
+  const target = path.join(outDir, 'frontend', 'dist');
+  fs.rmSync(target, { recursive: true, force: true });
+  copy(frontendSource.src, target);
+  console.log(`  使用 ${frontendSource.label}`);
+} else {
+  console.warn('[release] 未找到 front_dist/dist（或 front_dist / frontend_dist），frontend/dist 保持为空');
 }
 
 const exampleConfig = path.join(root, 'configs', 'config.example.yaml');

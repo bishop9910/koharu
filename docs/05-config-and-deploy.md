@@ -158,6 +158,8 @@ WantedBy=multi-user.target
 pnpm package:release        # 先 nest build，再生成 release/koharu-0.1.4/
 ```
 
+打包前把前端构建产物放到仓库根的 `front_dist/dist/`（或让 `front_dist/` 本身就是 dist 内容），脚本会自动复制到发布包的 `frontend/dist/`；源目录保留，不会被移走。
+
 产物结构：
 
 ```text
@@ -169,7 +171,7 @@ release/koharu-0.1.4/
 ├─ uploads/              # images / image_cache / avatars（空目录）
 ├─ logs/
 ├─ adminInfo/            # 首次启动生成初始管理员密码
-├─ frontend/dist/        # 可选，放入前端构建产物
+├─ frontend/dist/        # 自动从 front_dist/dist（或 front_dist）复制
 ├─ docs/openapi.*
 └─ README_deploy.md
 ```

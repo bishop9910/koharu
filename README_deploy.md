@@ -313,7 +313,7 @@ sudo certbot --nginx -d your-domain.com
 │   ├── image_cache/      # 缩略图缓存
 │   └── avatars/          # 头像
 ├── logs/                 # 应用日志
-├── frontend/dist/        # 前端构建产物（由 Nest 托管在根路径，可选）
+├── frontend/dist/        # 前端构建产物（打包时从 front_dist/dist 复制，由 Nest 托管在根路径）
 └── adminInfo/            # 初始管理员密码（仅 seed 时生成）
 ```
 
