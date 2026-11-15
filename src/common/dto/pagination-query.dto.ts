@@ -1,5 +1,5 @@
 // src/common/dto/pagination-query.dto.ts
-import { IsOptional, IsInt, Min, Max } from 'class-validator';
+import { IsOptional, IsInt, IsString, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -33,4 +33,13 @@ export class PaginationQueryDto {
   @Min(1, { message: '每页数量必须大于等于 1' })
   @Max(100, { message: '每页数量不能超过 100' })
   limit?: number = 20;
+
+  @ApiPropertyOptional({
+    description:
+      '游标分页：传入上一页响应里的 nextCursor 后忽略 page；查询条件变化时不能复用旧游标',
+    example: 'eyJjcmVhdGVkQXQiOiIyMDI2LTExLTE0VDAzOjAwOjAwLjAwMFoiLCJpZCI6Ii4uLiJ9',
+  })
+  @IsOptional()
+  @IsString()
+  cursor?: string;
 }

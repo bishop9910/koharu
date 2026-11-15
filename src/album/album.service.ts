@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
+import { decodeCursor, encodeCursor } from '../common/utils/cursor.util.js';
 import { Album } from '../entities/album.entity.js';
 import { Tag } from '../entities/tag.entity.js';
 import { Image } from '../entities/image.entity.js';
@@ -89,11 +90,31 @@ export class AlbumService {
       .loadRelationIdAndMap('album.imageIds', 'album.images');
     this.applyVisibility(qb, currentUser);
 
-    const albums = await qb
-      .skip((page - 1) * limit)
-      .take(limit)
-      .orderBy('album.createdAt', 'DESC')
-      .getMany();
+    let albums: Album[];
+    let nextCursor: string | null = null;
+    if (query.cursor) {
+      const cursor = decodeCursor(query.cursor);
+      const rows = await qb
+        .andWhere(
+          '(album.createdAt < :cursorAt OR (album.createdAt = :cursorAt AND album.id < :cursorId))',
+          { cursorAt: cursor.createdAt, cursorId: cursor.id },
+        )
+        .orderBy('album.createdAt', 'DESC')
+        .addOrderBy('album.id', 'DESC')
+        .take(limit + 1)
+        .getMany();
+      const hasMore = rows.length > limit;
+      albums = hasMore ? rows.slice(0, limit) : rows;
+      const last = albums[albums.length - 1];
+      nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+    } else {
+      albums = await qb
+        .skip((page - 1) * limit)
+        .take(limit)
+        .orderBy('album.createdAt', 'DESC')
+        .addOrderBy('album.id', 'DESC')
+        .getMany();
+    }
 
     const reactions = await this.reactionService.getMany(
       albums.map((a) => a.id),
@@ -106,6 +127,7 @@ export class AlbumService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -124,7 +146,7 @@ export class AlbumService {
         .getRawMany();
       tagAlbumIds = tagRows.map((r) => r.id);
       if (tagAlbumIds.length === 0) {
-        return { data: [], total: 0, page, limit, totalPages: 0 };
+        return { data: [], total: 0, page, limit, totalPages: 0, nextCursor: null };
       }
     }
 
@@ -150,11 +172,25 @@ export class AlbumService {
       qb.andWhere('album.id IN (:...tagAlbumIds)', { tagAlbumIds });
     }
 
-    const albums = await qb
-      .skip((page - 1) * limit)
-      .take(limit)
+    if (query.cursor) {
+      const decoded = decodeCursor(query.cursor);
+      qb.andWhere('(album.createdAt < :cursorAt OR (album.createdAt = :cursorAt AND album.id < :cursorId))', {
+        cursorAt: decoded.createdAt,
+        cursorId: decoded.id,
+      }).take(limit + 1);
+    } else {
+      qb.skip((page - 1) * limit).take(limit);
+    }
+
+    const rows = await qb
       .orderBy('album.createdAt', 'DESC')
+      .addOrderBy('album.id', 'DESC')
       .getMany();
+
+    const hasMore = Boolean(query.cursor) && rows.length > limit;
+    const albums = hasMore ? rows.slice(0, limit) : rows;
+    const last = albums[albums.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
 
     const reactions = await this.reactionService.getMany(
       albums.map((a) => a.id),
@@ -167,6 +203,7 @@ export class AlbumService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -465,13 +502,44 @@ export class AlbumService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
-    const [albums, total] = await this.albumRepository.findAndCount({
+    const total = await this.albumRepository.count({
       where: { reviewStatus: AlbumReviewStatus.PENDING },
-      relations: { owner: true, tags: true, images: true },
-      order: { reviewSubmittedAt: 'ASC' },
-      skip: (page - 1) * limit,
-      take: limit,
     });
+
+    let albums: Album[];
+    let nextCursor: string | null = null;
+
+    if (query.cursor) {
+      const decoded = decodeCursor(query.cursor);
+      const rows = await this.albumRepository
+        .createQueryBuilder('album')
+        .leftJoinAndSelect('album.owner', 'owner')
+        .leftJoinAndSelect('album.tags', 'tags')
+        .leftJoinAndSelect('album.images', 'images')
+        .where('album.reviewStatus = :status', { status: AlbumReviewStatus.PENDING })
+        .andWhere(
+          '(album.reviewSubmittedAt > :cursorAt OR (album.reviewSubmittedAt = :cursorAt AND album.id > :cursorId))',
+          { cursorAt: decoded.createdAt, cursorId: decoded.id },
+        )
+        .orderBy('album.reviewSubmittedAt', 'ASC')
+        .addOrderBy('album.id', 'ASC')
+        .take(limit + 1)
+        .getMany();
+      const hasMore = rows.length > limit;
+      albums = hasMore ? rows.slice(0, limit) : rows;
+      const last = albums[albums.length - 1];
+      nextCursor = hasMore && last
+        ? encodeCursor(last.reviewSubmittedAt ?? last.createdAt, last.id)
+        : null;
+    } else {
+      albums = await this.albumRepository.find({
+        where: { reviewStatus: AlbumReviewStatus.PENDING },
+        relations: { owner: true, tags: true, images: true },
+        order: { reviewSubmittedAt: 'ASC', id: 'ASC' },
+        skip: (page - 1) * limit,
+        take: limit,
+      });
+    }
 
     const albumIds = albums.map((a) => a.id);
     const reactions = await this.reactionService.getMany(albumIds, currentUser?.id);
@@ -521,6 +589,7 @@ export class AlbumService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -543,6 +612,7 @@ export class AlbumService {
         reviewStatus: AlbumReviewStatus.PENDING,
         reviewSubmittedAt: new Date(),
         reviewRound: () => '"reviewRound" + 1',
+        reviewEditUsed: false,
         reviewedBy: null,
         reviewedAt: null,
         reviewRejectReason: null,
@@ -610,6 +680,37 @@ export class AlbumService {
     const pendingImages = images.filter(
       (image) => image.status === ImageStatus.PENDING,
     );
+
+    // 逐张结论只对待审图片生效；未列出的待审图片沿用整集结果。
+    const decisions = new Map<string, AlbumReviewStatus>();
+    for (const decision of dto.imageDecisions ?? []) {
+      const image = imageById.get(decision.id);
+      if (!image) {
+        throw new BadRequestException(`图片 ${decision.id} 不属于该图集`);
+      }
+      if (image.status !== ImageStatus.PENDING) {
+        throw new BadRequestException(
+          `图片 ${decision.id} 不是待审图片，已过审图片请用 rejectImageIds`,
+        );
+      }
+      decisions.set(decision.id, decision.status);
+    }
+
+    const approvedPendingIds: string[] = [];
+    const rejectedPendingIds: string[] = [];
+    for (const image of pendingImages) {
+      const decision = decisions.get(image.id) ?? dto.status;
+      if (decision === AlbumReviewStatus.APPROVED) {
+        approvedPendingIds.push(image.id);
+      } else {
+        rejectedPendingIds.push(image.id);
+      }
+    }
+
+    if (rejectedPendingIds.length > 0 && !reason) {
+      throw new BadRequestException('驳回图片时必须填写原因');
+    }
+
     if (!exempt) {
       if (pendingImages.some((image) => image.userId === currentUser.id)) {
         throw new ForbiddenException('待审图片中包含你自己上传的图片，无法整集审核');
@@ -623,6 +724,8 @@ export class AlbumService {
 
     const now = new Date();
     const rejectReason = reason ?? null;
+    // 整集结果为 rejected 时，逐张通过的图片仍然写入 APPROVED，但图集本身保持驳回；
+    // 反过来整集通过时逐张驳回的图片会从公开列表中移除。两者互不覆盖。
     const result = await this.albumRepository.manager.transaction(async (manager) => {
       const albumResult = await manager.update(
         Album,
@@ -641,28 +744,31 @@ export class AlbumService {
 
       let approvedImages = 0;
       let rejectedImages = 0;
-      if (pendingImages.length > 0) {
+      if (approvedPendingIds.length > 0) {
         // 带 status: PENDING 作为并发条件：同一张图可能刚被单图审核处理过，
         // 不能被整集结果覆盖。affected 也是本次真正改动的图片数。
-        const imageResult = await manager.update(
+        const approvedResult = await manager.update(
           Image,
-          { id: In(pendingImages.map((image) => image.id)), status: ImageStatus.PENDING },
+          { id: In(approvedPendingIds), status: ImageStatus.PENDING },
           {
-            status:
-              dto.status === AlbumReviewStatus.APPROVED
-                ? ImageStatus.APPROVED
-                : ImageStatus.REJECTED,
+            status: ImageStatus.APPROVED,
             reviewedBy: currentUser.id,
-            rejectReason:
-              dto.status === AlbumReviewStatus.REJECTED ? rejectReason : null,
+            rejectReason: null,
           },
         );
-        const affected = imageResult.affected ?? 0;
-        if (dto.status === AlbumReviewStatus.APPROVED) {
-          approvedImages = affected;
-        } else {
-          rejectedImages = affected;
-        }
+        approvedImages += approvedResult.affected ?? 0;
+      }
+      if (rejectedPendingIds.length > 0) {
+        const rejectedResult = await manager.update(
+          Image,
+          { id: In(rejectedPendingIds), status: ImageStatus.PENDING },
+          {
+            status: ImageStatus.REJECTED,
+            reviewedBy: currentUser.id,
+            rejectReason,
+          },
+        );
+        rejectedImages += rejectedResult.affected ?? 0;
       }
 
       if (extraRejectIds.size > 0) {
@@ -747,12 +853,29 @@ export class AlbumService {
       .addSelect('reaction.createdAt', 'reactionCreatedAt');
     this.applyVisibility(idQb, currentUser);
 
+    if (query.cursor) {
+      const decoded = decodeCursor(query.cursor);
+      idQb
+        .andWhere(
+          '(reaction.createdAt < :cursorAt OR (reaction.createdAt = :cursorAt AND album.id < :cursorId))',
+          { cursorAt: decoded.createdAt, cursorId: decoded.id },
+        )
+        .take(limit + 1);
+    } else {
+      idQb.skip((page - 1) * limit).take(limit);
+    }
+
     const rows = await idQb
       .orderBy('reaction.createdAt', 'DESC')
-      .skip((page - 1) * limit)
-      .take(limit)
-      .getRawMany<{ id: string }>();
-    const ids = rows.map((row) => row.id);
+      .addOrderBy('album.id', 'DESC')
+      .getRawMany<{ id: string; reactionCreatedAt: string }>();
+    const hasMore = Boolean(query.cursor) && rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const ids = pageRows.map((row) => row.id);
+    const lastRow = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && lastRow
+      ? encodeCursor(lastRow.reactionCreatedAt, lastRow.id)
+      : null;
 
     let albums: Album[] = [];
     if (ids.length > 0) {
@@ -780,6 +903,7 @@ export class AlbumService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 

@@ -14,6 +14,8 @@ export const default_config = {
     port: 3000,
     frontend_dir: "./frontend/dist", // 前端构建产物目录（SPA），根路径托管
     cookie_secure: false, // 登录 Cookie 是否只走 HTTPS。反向代理上了 TLS 后设为 true
+    trust_proxy: false, // 反向代理层数；挂 Nginx 后设为 1，否则 req.ip 全是代理地址，频控与 uploaderIp 会失真
+    cors_origins: [] as string[], // 允许跨域的前端源白名单；为空时不启用 CORS
     token: {
       key: "default_secret", // token密钥 hash
       timeout: 24 * 60 * 60 * 1000, // 毫秒, 一天

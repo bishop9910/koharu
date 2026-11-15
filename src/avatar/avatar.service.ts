@@ -19,6 +19,7 @@ import { AvatarStatus } from '../enums/avatar-status.enum.js';
 import { canManageTarget, isStaff } from '../common/utils/role.util.js';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { API_PREFIX } from '../common/constants.js';
+import { decodeCursor, encodeCursor } from '../common/utils/cursor.util.js';
 import { ReviewExemptionService } from '../review/review-exemption.service.js';
 
 @Injectable()
@@ -85,10 +86,13 @@ export class AvatarService {
       }
 
       await this.fileService.deleteFile(pending.path).catch(() => {});
-      await this.submissionRepository.remove(pending);
+      // 保留投稿行并写入拒绝原因，用户端才能看到「为什么被拒」；文件已删除，不再作为待审头像展示
+      pending.status = AvatarStatus.REJECTED;
+      pending.rejectReason = reason;
+      await this.submissionRepository.save(pending);
 
       this.logger.log(`审核员 ${reviewerId} 拒绝用户 ${userId} 的头像 (${reason})，已作废并回退到上一个头像`);
-      return { message: '头像已拒绝并作废，已回退到上一个头像', status, avatar: null };
+      return { message: '头像已拒绝并作废，已回退到上一个头像', status, avatar: null, rejectReason: reason };
     }
 
     const current = await this.avatarRepository.findOne({ where: { userId } });
@@ -97,7 +101,11 @@ export class AvatarService {
       await this.fileService.deleteFile(current.path).catch(() => {});
       current.path = pending.path;
       const updated = await this.avatarRepository.save(current);
-      await this.submissionRepository.remove(pending);
+      // 投稿行保留并标记通过，用户端查询「最近一次投稿」时能看到真实状态；
+      // pending 队列只查 PENDING，不会重复出现。
+      pending.status = AvatarStatus.APPROVED;
+      pending.rejectReason = null;
+      await this.submissionRepository.save(pending);
       this.logger.log(`审核员 ${reviewerId} 通过用户 ${userId} 的头像，已更新当前头像`);
       return {
         message: '头像已通过审核',
@@ -108,7 +116,9 @@ export class AvatarService {
 
     const avatar = this.avatarRepository.create({ userId, path: pending.path });
     const saved = await this.avatarRepository.save(avatar);
-    await this.submissionRepository.remove(pending);
+    pending.status = AvatarStatus.APPROVED;
+    pending.rejectReason = null;
+    await this.submissionRepository.save(pending);
     this.logger.log(`审核员 ${reviewerId} 通过用户 ${userId} 的头像，已创建当前头像`);
     return {
       message: '头像已通过审核',
@@ -126,17 +136,41 @@ export class AvatarService {
    * AvatarSubmission 没有 User 关系（生产 synchronize=false，不新增关联），
    * 这里按 userId 批量补 username，避免 N+1。
    */
-  async findPending(page: number, limit: number) {
+  async findPending(page: number, limit: number, cursor?: string) {
     const skip = (page - 1) * limit;
 
-    const [submissions, total] = await this.submissionRepository.findAndCount({
+    const total = await this.submissionRepository.count({
       where: { status: AvatarStatus.PENDING },
-      skip,
-      take: limit,
-      order: {
-        createdAt: 'ASC',
-      },
     });
+
+    let submissions: AvatarSubmission[];
+    let nextCursor: string | null = null;
+
+    if (cursor) {
+      const decoded = decodeCursor(cursor);
+      const rows = await this.submissionRepository
+        .createQueryBuilder('submission')
+        .where('submission.status = :status', { status: AvatarStatus.PENDING })
+        .andWhere(
+          '(submission.createdAt > :cursorAt OR (submission.createdAt = :cursorAt AND submission.id > :cursorId))',
+          { cursorAt: decoded.createdAt, cursorId: decoded.id },
+        )
+        .orderBy('submission.createdAt', 'ASC')
+        .addOrderBy('submission.id', 'ASC')
+        .take(limit + 1)
+        .getMany();
+      const hasMore = rows.length > limit;
+      submissions = hasMore ? rows.slice(0, limit) : rows;
+      const last = submissions[submissions.length - 1];
+      nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+    } else {
+      submissions = await this.submissionRepository.find({
+        where: { status: AvatarStatus.PENDING },
+        skip,
+        take: limit,
+        order: { createdAt: 'ASC', id: 'ASC' },
+      });
+    }
 
     const userIds = [...new Set(submissions.map((submission) => submission.userId))];
     const users = userIds.length
@@ -160,6 +194,7 @@ export class AvatarService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -186,6 +221,33 @@ export class AvatarService {
     return {
       buffer: await this.fileService.readFile(pending.path),
       mimeType: mimeFromPath(pending.path),
+    };
+  }
+
+  /**
+   * 查询某个用户最近一次头像投稿（含被拒绝的原因）。
+   * 本人或审核员及以上可查；头像被拒后投稿行保留，用户端不必再靠猜。
+   */
+  async findLatestSubmission(userId: string, currentUser: AuthenticatedUser) {
+    if (currentUser.id !== userId && !isStaff(currentUser.role)) {
+      throw new ForbiddenException('无权查看其他用户的头像投稿记录');
+    }
+
+    const submission = await this.submissionRepository.findOne({
+      where: { userId },
+      order: { createdAt: 'DESC' },
+    });
+    if (!submission) {
+      throw new NotFoundException('该用户没有头像投稿记录');
+    }
+
+    return {
+      submissionId: submission.id,
+      userId: submission.userId,
+      status: submission.status,
+      rejectReason: submission.rejectReason,
+      createdAt: submission.createdAt,
+      updatedAt: submission.updatedAt,
     };
   }
 

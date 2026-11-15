@@ -3,6 +3,8 @@ import {
   Controller, 
   Get,
   Post, 
+  Delete,
+  Param,
   Body, 
   HttpCode, 
   HttpStatus, 
@@ -20,6 +22,8 @@ import {
   ApiUnauthorizedResponse,
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiExtraModels,
+  ApiNotFoundResponse,
 } from '@nestjs/swagger';
 import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login.dto.js';
@@ -28,8 +32,10 @@ import { VerifyPasswordDto } from './dto/verify-password.dto.js';
 import { JwtAuthGuard } from './guards/jwt.guard.js';
 import { Role } from '../enums/role.enum.js';
 import { AUTH_COOKIE_NAME } from '../common/constants.js';
+import { SessionItemDto } from './dto/session-response.dto.js';
 
 @ApiTags('auth')
+@ApiExtraModels(SessionItemDto)
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -103,7 +109,11 @@ export class AuthController {
     },
   })
   async login(@Body() loginDto: LoginDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
-    const result = await this.authService.loginWithThrottle(loginDto, req.ip);
+    const result = await this.authService.loginWithThrottle(
+      loginDto,
+      req.ip,
+      req.headers?.['user-agent'],
+    );
     this.setAuthCookie(res, result.accessToken, result.expiresIn);
     return result;
   }
@@ -150,7 +160,7 @@ export class AuthController {
     },
   })
   async verifyPassword(@Req() req: any, @Body() dto: VerifyPasswordDto) {
-    return this.authService.verifyPassword(req.user.id, dto, req.ip);
+    return this.authService.verifyPassword(req.user.id, dto, req.ip, req.user.sid);
   }
 
   /**
@@ -174,10 +184,86 @@ export class AuthController {
     }
   })
   @ApiUnauthorizedResponse({ description: '无效的 Refresh Token 或已过期，请重新登录' })
-  async refresh(@Body() dto: RefreshTokenDto, @Res({ passthrough: true }) res: Response) {
-    const result = await this.authService.refreshToken(dto);
+  async refresh(@Body() dto: RefreshTokenDto, @Req() req: any, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.refreshToken(dto, {
+      ip: req.ip,
+      userAgent: req.headers?.['user-agent'],
+    });
     this.setAuthCookie(res, result.accessToken, result.expiresIn);
     return result;
+  }
+
+  /**
+   * 退出当前设备：撤销当前会话。
+   */
+  @HttpCode(HttpStatus.OK)
+  @Post('logout')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: '退出当前设备', description: '撤销当前 Access Token 对应的会话，并清除登录 Cookie' })
+  @ApiOkResponse({ description: '已退出登录', schema: { type: 'object', properties: { message: { type: 'string', example: '已退出登录' } } } })
+  @ApiUnauthorizedResponse({ description: '未提供有效的 Access Token' })
+  async logout(@Req() req: any, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.logout(req.user.id, req.user.sid);
+    res.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
+    return result;
+  }
+
+  /**
+   * 当前账号的登录设备列表。
+   */
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: '查看登录设备',
+    description: '返回当前账号的全部会话（含已撤销/已过期），`current=true` 表示当前请求使用的设备',
+  })
+  @ApiOkResponse({
+    description: '会话列表',
+    schema: { type: 'array', items: { $ref: '#/components/schemas/SessionItemDto' } },
+  })
+  @ApiUnauthorizedResponse({ description: '未提供有效的 Access Token' })
+  async sessions(@Req() req: any) {
+    return this.authService.listSessions(req.user.id, req.user.sid);
+  }
+
+  /**
+   * 撤销指定设备会话。
+   */
+  @HttpCode(HttpStatus.OK)
+  @Delete('sessions/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: '撤销指定设备会话', description: '只能撤销自己的会话；撤销后该设备的 access/refresh/reauth 令牌全部失效' })
+  @ApiOkResponse({ description: '会话已撤销', schema: { type: 'object', properties: { message: { type: 'string', example: '会话已撤销' } } } })
+  @ApiNotFoundResponse({ description: '会话不存在或已失效' })
+  @ApiUnauthorizedResponse({ description: '未提供有效的 Access Token' })
+  async revokeSession(@Req() req: any, @Param('id') id: string) {
+    return this.authService.revokeSession(req.user.id, id);
+  }
+
+  /**
+   * 撤销除当前设备外的所有会话。
+   */
+  @HttpCode(HttpStatus.OK)
+  @Post('sessions/revoke-others')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: '撤销其它设备会话', description: '保留当前设备，撤销该账号在其它设备上的全部有效会话' })
+  @ApiOkResponse({
+    description: '已撤销其它设备会话',
+    schema: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', example: '已撤销其它设备会话' },
+        revoked: { type: 'number', example: 2 },
+      },
+    },
+  })
+  @ApiUnauthorizedResponse({ description: '未提供有效的 Access Token' })
+  async revokeOtherSessions(@Req() req: any) {
+    return this.authService.revokeOtherSessions(req.user.id, req.user.sid);
   }
 
   /**

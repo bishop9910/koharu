@@ -20,6 +20,16 @@ async function bootstrap() {
   const logger = app.get(AppLogger);
   app.useLogger(logger);
 
+  // 挂 Nginx 后必须信任代理层，否则 req.ip 全是 127.0.0.1，登录频控与 uploaderIp 会失真
+  const trustProxy = configService.get<boolean | number | string>('server.trust_proxy', false);
+  app.set('trust proxy', trustProxy);
+
+  // CORS 白名单：为空时不启用（前后端同源部署即可）；配置后允许携带 Cookie
+  const corsOrigins = configService.get<string[]>('server.cors_origins', []);
+  if (corsOrigins.length > 0) {
+    app.enableCors({ origin: corsOrigins, credentials: true });
+  }
+
   // 所有接口统一加 /api 前缀
   app.setGlobalPrefix(API_PREFIX);
 

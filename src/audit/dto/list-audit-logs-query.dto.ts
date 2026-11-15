@@ -38,4 +38,11 @@ export class ListAuditLogsQueryDto {
   @IsOptional()
   @IsISO8601()
   to?: string;
+
+  @ApiPropertyOptional({
+    description: '游标分页：传上一页响应里的 nextCursor 后忽略 page；与 page/limit 二选一',
+  })
+  @IsOptional()
+  @IsString()
+  cursor?: string;
 }

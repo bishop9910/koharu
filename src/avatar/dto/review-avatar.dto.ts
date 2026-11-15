@@ -1,15 +1,17 @@
 // src/avatar/dto/review-avatar.dto.ts
-import { IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsOptional, IsString } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AvatarStatus } from '../../enums/avatar-status.enum.js';
 
+const REVIEW_STATUSES = [AvatarStatus.APPROVED, AvatarStatus.REJECTED] as const;
+
 export class ReviewAvatarDto {
   @ApiProperty({
-    enum: AvatarStatus,
+    enum: REVIEW_STATUSES,
     description: '审核状态 (approved / rejected)',
     example: AvatarStatus.APPROVED,
   })
-  @IsEnum(AvatarStatus)
+  @IsIn(REVIEW_STATUSES)
   status: AvatarStatus;
 
   @ApiPropertyOptional({

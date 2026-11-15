@@ -1,5 +1,5 @@
 // src/album/dto/album-report-list.dto.ts
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AlbumReportItemDto } from './album-report-response.dto.js';
 
 export class AlbumReportListDto {
@@ -17,4 +17,11 @@ export class AlbumReportListDto {
 
   @ApiProperty()
   totalPages: number;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: '下一页游标；为 null 表示没有更多',
+  })
+  nextCursor?: string | null;
 }

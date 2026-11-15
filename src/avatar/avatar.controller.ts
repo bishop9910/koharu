@@ -30,6 +30,7 @@ import {
   ApiQuery,
   ApiCookieAuth,
   ApiSecurity,
+  ApiNotFoundResponse,
 } from '@nestjs/swagger';
 import { AvatarService } from './avatar.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard.js';
@@ -118,6 +119,12 @@ export class AvatarController {
           },
           description: '通过时为新当前头像的标识；拒绝时（或头像记录不落库时）为 null',
         },
+        rejectReason: {
+          type: 'string',
+          nullable: true,
+          description: '拒绝原因；通过时为 null/缺省',
+          example: '头像包含违规内容',
+        },
       },
     },
   })
@@ -166,12 +173,41 @@ export class AvatarController {
         page: { type: 'number', example: 1 },
         limit: { type: 'number', example: 20 },
         totalPages: { type: 'number', example: 1 },
+        nextCursor: { type: 'string', nullable: true, description: '下一页游标；为 null 表示没有更多' },
       },
     },
   })
   @ApiResponse({ status: 403, description: '权限不足：需要 MODERATOR 及以上角色' })
   async findPending(@Query() query: PaginationQueryDto) {
-    return this.avatarService.findPending(query.page ?? 1, query.limit ?? 20);
+    return this.avatarService.findPending(query.page ?? 1, query.limit ?? 20, query.cursor);
+  }
+
+  @Get(':userId/submission')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({
+    summary: '查询用户最近一次头像投稿',
+    description: '本人或审核员及以上可查；包含审核状态与拒绝原因，头像被拒后用于向用户展示原因',
+  })
+  @ApiOkResponse({
+    description: '最近一次头像投稿',
+    schema: {
+      type: 'object',
+      properties: {
+        submissionId: { type: 'string', format: 'uuid' },
+        userId: { type: 'string', format: 'uuid' },
+        status: { type: 'string', enum: ['pending', 'approved', 'rejected'], example: 'rejected' },
+        rejectReason: { type: 'string', nullable: true, example: '头像包含违规内容' },
+        createdAt: { type: 'string', format: 'date-time' },
+        updatedAt: { type: 'string', format: 'date-time' },
+      },
+    },
+  })
+  @ApiUnauthorizedResponse({ description: '未提供有效的 Token' })
+  @ApiForbiddenResponse({ description: '无权查看其他用户的头像投稿记录' })
+  @ApiNotFoundResponse({ description: '该用户没有头像投稿记录' })
+  async findLatestSubmission(@Param('userId', ParseUUIDPipe) userId: string, @Req() req: any) {
+    return this.avatarService.findLatestSubmission(userId, req.user);
   }
 
   @Get(':userId/pending/image')

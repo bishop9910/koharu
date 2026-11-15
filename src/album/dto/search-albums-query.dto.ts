@@ -31,4 +31,11 @@ export class SearchAlbumsQueryDto {
   @Min(1)
   @Max(100)
   limit?: number = 20;
+
+  @ApiPropertyOptional({
+    description: '游标分页：传上一页响应里的 nextCursor 后忽略 page；与 page/limit 二选一',
+  })
+  @IsOptional()
+  @IsString()
+  cursor?: string;
 }

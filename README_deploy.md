@@ -58,16 +58,6 @@ curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
 ```
 
-bun（可选，作为更快的运行时 / 包管理器）：
-
-```bash
-curl -fsSL https://bun.sh/install | bash
-source ~/.bashrc
-bun -v
-```
-
-> 本项目默认使用 pnpm（仓库含 `pnpm-lock.yaml`）。bun 可用作替代：`bun install` / `bun run build` / `bun dist/main.js`。
-
 ## 3. 获取代码
 
 ```bash
@@ -78,12 +68,9 @@ cd koharu-backend
 ## 4. 安装依赖
 
 ```bash
-# 使用 pnpm（推荐，与 lockfile 一致）
-npm install -g pnpm
+# Node 22 自带 corepack，用它启用 pnpm（与 lockfile 一致）
+corepack enable pnpm
 pnpm install --frozen-lockfile
-
-# 或使用 bun
-bun install
 ```
 
 ## 5. 准备数据库
@@ -148,91 +135,44 @@ cleanup:
 
 ```bash
 pnpm run build     # 产物输出到 dist/
-# 或
-bun run build
 ```
 
-### 7.1 生产精简 package.json（可选）
+### 7.1 用发布包部署（推荐）
 
-服务器上不必安装构建工具（devDependencies）。推荐流程：
-
-1. 在构建机 / CI 上用完整 package.json 执行 `pnpm install` + `pnpm run build`，得到 `dist/`。
-2. 把 `dist/` 和下面这份精简 package.json 一起部署到服务器。
-3. 服务器上只安装运行时依赖并启动。
-
-部署用的精简 package.json（无 devDependencies）：
-
-```json
-{
-  "name": "koharu",
-  "version": "0.1.3",
-  "description": "A backend of safe image lib system, powered with NestJS",
-  "author": "bishop9910",
-  "private": true,
-  "license": "MIT",
-  "type": "module",
-  "scripts": {
-    "start": "node dist/main.js",
-    "start:bun": "bun dist/main.js"
-  },
-  "dependencies": {
-    "@nestjs/common": "^12.0.1",
-    "@nestjs/config": "^12.0.0",
-    "@nestjs/core": "^12.0.1",
-    "@nestjs/jwt": "^12.0.1",
-    "@nestjs/mapped-types": "^12.0.0",
-    "@nestjs/observe": "^0.1.8",
-    "@nestjs/passport": "^12.0.0",
-    "@nestjs/platform-express": "^12.0.1",
-    "@nestjs/swagger": "^12.0.1",
-    "@nestjs/typeorm": "^12.0.1",
-    "bcrypt": "^6.0.0",
-    "class-transformer": "^0.5.1",
-    "class-validator": "^0.15.1",
-    "file-type": "^22.0.2",
-    "js-yaml": "^5.4.1",
-    "passport": "^0.7.0",
-    "passport-jwt": "^4.0.1",
-    "pg": "^8.23.0",
-    "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1",
-    "sharp": "^0.35.4",
-    "swagger-ui-express": "^5.0.1",
-    "typeorm": "^1.1.0",
-    "winston": "^3.19.0",
-    "winston-daily-rotate-file": "^5.0.0"
-  }
-}
-```
-
-安装与启动：
+构建机：
 
 ```bash
-# pnpm：只装运行时依赖
-pnpm install --prod
-
-# 启动（= node dist/main.js）
-pnpm start
-
-# 或用 bun
-bun install --production
-bun run start:bun    # = bun dist/main.js
+pnpm install --frozen-lockfile
+pnpm package:release   # 先 nest build，再生成 release/koharu-0.1.4.tar.gz
 ```
 
-> 注意：这份 package.json 不含构建脚本，**构建必须在有 devDependencies 的环境（本地/CI）完成**，服务器只负责运行 `dist/`。
-
-## 8. 首次启动建表
-
-> ⚠️ 本项目当前**没有 TypeORM Migration 文件**，首次部署需要靠 `synchronize: true` 建表。
-
-1. 确认 `configs/config.yaml` 中 `synchronize: true`。
-2. 启动一次：
+把 `release/koharu-0.1.4.tar.gz` 上传到服务器并解压：
 
 ```bash
-pnpm run start # 或者bun
+tar -xzf koharu-0.1.4.tar.gz -C /opt
+cd /opt/koharu-0.1.4
+pnpm install --prod --frozen-lockfile
+cp configs/config.example.yaml configs/config.yaml   # 修改数据库与 token.key
+pnpm migration:run     # 已有库；全新空库先按第 8 节建基线
 ```
 
-3. 观察启动日志，会创建表并生成默认超级管理员，日志中会打印初始密码（同时写入 `adminInfo/info.json`）：
+发布包内的 `package.json` 只含运行时依赖和 `start` / `migration:*` 脚本，不包含 `@nestjs/cli`、`typescript`、`vitest` 等构建工具。不要在该目录执行 `pnpm build`。
+
+也可以不用发布包，直接在服务器上 `pnpm install --frozen-lockfile && pnpm build`，但需要 devDependencies 与编译环境。
+
+## 8. 初始化数据库
+
+- **已有库（0.1.3 及以前）**：保持 `synchronize: false`，执行 `pnpm migration:run` 补 0.1.3 引入的列/表。
+- **全新空库**：迁移只包含 0.1.3 增量，不含基线表。两种做法：
+  1. 临时把 `database.postgres.synchronize` 设为 `true`，启动一次让 TypeORM 建基线；拿到管理员密码后改回 `false`，再执行 `pnpm migration:run`（迁移幂等，会补增量）。
+  2. 或按 [docs/04-data-model.md](docs/04-data-model.md) §6 的基线 SQL 手工建表，再执行 `pnpm migration:run`。
+
+```bash
+# 源码目录需先 pnpm build；发布包已含 dist，直接执行下一行
+pnpm migration:run
+```
+
+迁移记录在 `migrations` 表，重复执行会跳过已应用项。首次启动会 seed 默认超级管理员，日志中打印初始密码（同时写入 `adminInfo/info.json`）：
 
 ```text
 默认超级管理员创建成功！
@@ -240,9 +180,7 @@ pnpm run start # 或者bun
 密码: <随机16位hash>
 ```
 
-4. **拿到密码后立即**把 `synchronize` 改回 `false`，然后重启。
-
-> 改回 `false` 后，后续字段/枚举变更需通过 Migration 手工处理（本项目尚未提供，详见常见问题）。
+拿到密码后立即修改，并确认 `synchronize` 已为 `false`。
 
 ## 9. 进程守护
 
@@ -251,7 +189,7 @@ pnpm run start # 或者bun
 ### 方式 A：PM2（推荐）
 
 ```bash
-npm install -g pm2
+pnpm add -g pm2
 ```
 
 项目根目录新建 `ecosystem.config.cjs`：
@@ -405,11 +343,21 @@ tar -czf /backup/koharu_files_$(date +%F).tar.gz \
 
 ## 14. 更新发布
 
+在构建机重新生成发布包：
+
 ```bash
-cd /opt/koharu-backend
-git pull
-pnpm install --frozen-lockfile   # 或 bun install
-pnpm run build                   # 或 bun run build
+pnpm install --frozen-lockfile
+pnpm package:release
+```
+
+上传 `release/koharu-0.1.4.tar.gz` 到服务器，解压并保留运行数据：
+
+```bash
+tar -xzf koharu-0.1.4.tar.gz -C /opt
+cd /opt/koharu-0.1.4
+# configs/、uploads/、logs/、adminInfo/ 如已在旧目录，先备份再按需合并
+pnpm install --prod --frozen-lockfile
+pnpm migration:run
 
 # PM2
 pm2 reload koharu-backend
@@ -418,7 +366,7 @@ pm2 reload koharu-backend
 sudo systemctl restart koharu-backend
 ```
 
-> 若本次更新涉及数据库字段/枚举变更，且 `synchronize: false`，需先手工执行 Migration（见常见问题）。
+> 发布包解压会覆盖 `dist/` 与 `package.json`，不会主动删除 `configs/`、`uploads/`、`logs/`、`adminInfo/`。升级前仍建议先备份数据库与 `uploads/`。
 
 ## 15. 健康检查
 
@@ -465,7 +413,7 @@ pnpm rebuild bcrypt sharp
 
 ### 改字段/枚举后表结构没变
 
-`synchronize: false` 时 TypeORM 不会自动改表；且 **Postgres 枚举类型（如 `role`、`visibility`）在 synchronize 下也不会自动更新已存在的枚举**。上线后的 schema 变更请用 Migration 手工执行，例如：
+`synchronize: false` 时 TypeORM 不会自动改表；且 **Postgres 枚举类型（如 `role`、`visibility`）在 synchronize 下也不会自动更新已存在的枚举**。新增 `src/database/migrations/*.ts` 后，先 `pnpm build` 再 `pnpm migration:run`；枚举值也可以单独执行 SQL：
 
 ```sql
 ALTER TYPE users_role_enum ADD VALUE IF NOT EXISTS 'SUPER_ADMIN';

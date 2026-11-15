@@ -17,6 +17,7 @@ import {
   ApiBearerAuth,
   ApiOperation,
   ApiOkResponse,
+  ApiCreatedResponse,
   ApiResponse,
   ApiUnauthorizedResponse,
   ApiForbiddenResponse,
@@ -46,8 +47,8 @@ export class UserController {
 
   @Post()
   @ApiOperation({ summary: '注册新用户', description: '创建账号，默认角色为 USER，成功后需前往 /auth/login 登录' })
-  @ApiOkResponse({
-    description: '注册成功，返回脱敏后的用户信息（不包含密码）',
+  @ApiCreatedResponse({
+    description: '注册成功，返回脱敏后的用户信息（不包含密码与令牌版本）',
     type: UserResponseDto,
   })
   @ApiResponse({ status: 400, description: '请求参数校验失败 (如用户名过短、邮箱格式错误)' })
@@ -60,7 +61,11 @@ export class UserController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, MinRoleGuard)
   @MinRole(Role.MODERATOR)
-  @ApiOperation({ summary: '分页获取用户列表', description: '仅限审核员及以上角色访问' })
+  @ApiOperation({
+    summary: '分页获取用户列表',
+    description:
+      '仅限审核员及以上角色访问；只返回当前角色可管理的下级用户，审核员看不到管理员/超级管理员，避免批量拿到高权限账号邮箱',
+  })
   @ApiOkResponse({
     description: '分页用户列表',
     schema: {
@@ -71,13 +76,14 @@ export class UserController {
         page: { type: 'number', example: 1 },
         limit: { type: 'number', example: 20 },
         totalPages: { type: 'number', example: 8 },
+        nextCursor: { type: 'string', nullable: true, description: '下一页游标；为 null 表示没有更多' },
       },
     },
   })
   @ApiUnauthorizedResponse({ description: '未提供有效的 Token' })
   @ApiForbiddenResponse({ description: '权限不足：需要 MODERATOR 及以上角色' })
-  async findAll(@Query() query: FindUsersQueryDto) {
-    return this.userService.findAll(query.page ?? 1, query.limit ?? 20);
+  async findAll(@Query() query: FindUsersQueryDto, @Req() req: any) {
+    return this.userService.findAll(query.page ?? 1, query.limit ?? 20, req.user, query.cursor);
   }
 
   @Get('me')
@@ -154,7 +160,11 @@ export class UserController {
   @Patch(':id')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: '更新用户信息', description: '本人可修改用户名/邮箱/简介；管理员可修改下级用户的邮箱/简介（不能改他人用户名）' })
+  @ApiOperation({
+    summary: '更新用户信息',
+    description:
+      '本人可修改用户名/邮箱/简介；管理员可修改下级用户的邮箱/简介（不能改他人用户名）；emailVerified 仅管理员及以上可修改',
+  })
   @ApiOkResponse({ description: '更新成功，返回最新用户信息', type: UserResponseDto })
   @ApiUnauthorizedResponse({ description: '未提供有效的 Token' })
   @ApiForbiddenResponse({ description: '无权修改其他用户的信息' })

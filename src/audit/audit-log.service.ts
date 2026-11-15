@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, LessThanOrEqual, MoreThanOrEqual, Like } from 'typeorm';
 import { AuditLog } from '../entities/audit-log.entity.js';
 import { ListAuditLogsQueryDto } from './dto/list-audit-logs-query.dto.js';
+import { decodeCursor, encodeCursor } from '../common/utils/cursor.util.js';
 
 @Injectable()
 export class AuditLogService {
@@ -44,14 +45,50 @@ export class AuditLogService {
       where.createdAt = LessThanOrEqual(new Date(query.to));
     }
 
-    const [data, total] = await this.auditLogRepository.findAndCount({
-      where,
-      skip,
-      take: limit,
-      order: {
-        createdAt: 'DESC',
-      },
-    });
+    const [total, data, nextCursor] = await (async () => {
+      const count = await this.auditLogRepository.count({ where });
+
+      const qb = this.auditLogRepository.createQueryBuilder('log');
+      if (query.actorId) {
+        qb.andWhere('log.actorId = :actorId', { actorId: query.actorId });
+      }
+      if (query.action) {
+        qb.andWhere('log.action ILIKE :action', { action: `%${query.action}%` });
+      }
+      if (query.from && query.to) {
+        qb.andWhere('log.createdAt BETWEEN :from AND :to', {
+          from: new Date(query.from),
+          to: new Date(query.to),
+        });
+      } else if (query.from) {
+        qb.andWhere('log.createdAt >= :from', { from: new Date(query.from) });
+      } else if (query.to) {
+        qb.andWhere('log.createdAt <= :to', { to: new Date(query.to) });
+      }
+
+      if (query.cursor) {
+        const decoded = decodeCursor(query.cursor);
+        qb.andWhere('(log.createdAt < :cursorAt OR (log.createdAt = :cursorAt AND log.id < :cursorId))', {
+          cursorAt: decoded.createdAt,
+          cursorId: decoded.id,
+        }).take(limit + 1);
+      } else {
+        qb.skip(skip).take(limit);
+      }
+
+      const rows = await qb
+        .orderBy('log.createdAt', 'DESC')
+        .addOrderBy('log.id', 'DESC')
+        .getMany();
+      const hasMore = Boolean(query.cursor) && rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const last = pageRows[pageRows.length - 1];
+      return [
+        count,
+        pageRows,
+        hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
+      ] as const;
+    })();
 
     return {
       data,
@@ -59,6 +96,7 @@ export class AuditLogService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 }

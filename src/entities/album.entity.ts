@@ -90,6 +90,14 @@ export class Album {
   @Column({ type: 'varchar', nullable: true, length: 255 })
   reviewRejectReason: string | null;
 
+  @ApiProperty({ description: '点赞数（冗余计数，点赞/取消点赞时同步维护）', default: 0 })
+  @Column({ default: 0 })
+  likeCount: number;
+
+  @ApiProperty({ description: '收藏数（冗余计数，收藏/取消收藏时同步维护）', default: 0 })
+  @Column({ default: 0 })
+  favoriteCount: number;
+
   @ApiPropertyOptional({ description: '点赞记录', type: () => [AlbumLike] })
   @OneToMany(() => AlbumLike, (like) => like.album)
   likes: AlbumLike[];

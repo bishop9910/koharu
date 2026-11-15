@@ -35,6 +35,10 @@ export class AvatarSubmission {
   @Index()
   status: AvatarStatus;
 
+  @ApiProperty({ description: '拒绝原因（仅 status=rejected 时有值）', required: false, nullable: true, maxLength: 255 })
+  @Column({ type: 'varchar', nullable: true, length: 255 })
+  rejectReason: string | null;
+
   @ApiProperty({ description: '提交时间' })
   @CreateDateColumn()
   createdAt: Date;

@@ -8,19 +8,21 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { User } from '../entities/user.entity.js';
+import { UserSession } from '../entities/user-session.entity.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import { UserListItemDto } from './dto/user-list-item.dto.js';
 import { Role } from '../enums/role.enum.js';
-import { canManageTarget, assignableRoles } from '../common/utils/role.util.js';
+import { canManageTarget, assignableRoles, isAtLeast, visibleRoles } from '../common/utils/role.util.js';
 import { RsaService } from '../common/security/rsa.service.js';
 import { ImageService } from '../image/image.service.js';
 import { AvatarService } from '../avatar/avatar.service.js';
 import { AlbumService } from '../album/album.service.js';
 import { API_PREFIX } from '../common/constants.js';
+import { decodeCursor, encodeCursor } from '../common/utils/cursor.util.js';
 
 @Injectable()
 export class UserService {
@@ -29,13 +31,15 @@ export class UserService {
   constructor(
     @InjectRepository(User)
     private userRepository: Repository<User>,
+    @InjectRepository(UserSession)
+    private sessionRepository: Repository<UserSession>,
     private imageService: ImageService,
     private avatarService: AvatarService,
     private albumService: AlbumService,
     private rsaService: RsaService,
   ) {}
 
-  async create(createUserDto: CreateUserDto): Promise<Omit<User, 'password'>> {
+  async create(createUserDto: CreateUserDto): Promise<Omit<User, 'password' | 'tokenVersion'>> {
     const existing = await this.userRepository.findOne({
       where: [{ username: createUserDto.username }, { email: createUserDto.email }],
       withDeleted: true,
@@ -66,28 +70,60 @@ export class UserService {
     return this.sanitize(savedUser);
   }
 
-  async findAll(page: number, limit: number) {
+  async findAll(page: number, limit: number, currentUser: any, cursor?: string) {
     const skip = (page - 1) * limit;
+    const roles = visibleRoles(currentUser.role);
+    if (roles.length === 0) {
+      return { data: [], total: 0, page, limit, totalPages: 0, nextCursor: null };
+    }
 
-    const [users, total] = await this.userRepository.findAndCount({
-      select: {
-        id: true,
-        username: true,
-        email: true,
-        role: true,
-        bio: true,
-        emailVerified: true,
-        createdAt: true,
-      },
-      relations: {
-        avatar: true,
-      },
-      skip,
-      take: limit,
-      order: {
-        createdAt: 'DESC',
-      },
+    const total = await this.userRepository.count({
+      where: { role: In(roles) },
     });
+
+    let users: User[];
+    let nextCursor: string | null = null;
+
+    if (cursor) {
+      const decoded = decodeCursor(cursor);
+      const rows = await this.userRepository
+        .createQueryBuilder('user')
+        .leftJoinAndSelect('user.avatar', 'avatar')
+        .where('user.role IN (:...roles)', { roles })
+        .andWhere(
+          '(user.createdAt < :cursorAt OR (user.createdAt = :cursorAt AND user.id < :cursorId))',
+          { cursorAt: decoded.createdAt, cursorId: decoded.id },
+        )
+        .orderBy('user.createdAt', 'DESC')
+        .addOrderBy('user.id', 'DESC')
+        .take(limit + 1)
+        .getMany();
+      const hasMore = rows.length > limit;
+      users = hasMore ? rows.slice(0, limit) : rows;
+      const last = users[users.length - 1];
+      nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+    } else {
+      users = await this.userRepository.find({
+        where: { role: In(roles) },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          role: true,
+          bio: true,
+          emailVerified: true,
+          createdAt: true,
+        },
+        relations: {
+          avatar: true,
+        },
+        skip,
+        take: limit,
+        order: {
+          createdAt: 'DESC',
+        },
+      });
+    }
 
     return {
       data: users.map(
@@ -114,6 +150,7 @@ export class UserService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -150,11 +187,11 @@ export class UserService {
     });
   }
 
-  async getSelf(id: string): Promise<Omit<User, 'password'>> {
+  async getSelf(id: string): Promise<Omit<User, 'password' | 'tokenVersion'>> {
     return this.sanitize(await this.findOne(id));
   }
 
-  async getUserDetail(id: string, currentUser: any): Promise<Omit<User, 'password'>> {
+  async getUserDetail(id: string, currentUser: any): Promise<Omit<User, 'password' | 'tokenVersion'>> {
     const target = await this.findOne(id);
     if (target.id !== currentUser.id && !canManageTarget(currentUser.role, target.role)) {
       throw new ForbiddenException('无权查看其他用户的详细信息');
@@ -162,7 +199,11 @@ export class UserService {
     return this.sanitize(target);
   }
 
-  async update(id: string, updateUserDto: UpdateUserDto, currentUser: any): Promise<Omit<User, 'password'>> {
+  async update(
+    id: string,
+    updateUserDto: UpdateUserDto,
+    currentUser: any,
+  ): Promise<Omit<User, 'password' | 'tokenVersion'>> {
     const target = await this.findOne(id);
     const isSelf = target.id === currentUser.id;
 
@@ -205,6 +246,12 @@ export class UserService {
     if (updateUserDto.bio !== undefined) {
       target.bio = updateUserDto.bio;
     }
+    if (updateUserDto.emailVerified !== undefined) {
+      if (!isAtLeast(currentUser.role, Role.ADMIN)) {
+        throw new ForbiddenException('只有管理员可以修改邮箱验证状态');
+      }
+      target.emailVerified = updateUserDto.emailVerified;
+    }
 
     const updatedUser = await this.userRepository.save(target);
     return this.sanitize(updatedUser);
@@ -235,7 +282,11 @@ export class UserService {
     this.logger.log(`用户 ${user.username} 已被软删除，其图片、头像与图集已联动删除`);
   }
 
-  async updateRole(id: string, role: Role, currentUser: any): Promise<Omit<User, 'password'>> {
+  async updateRole(
+    id: string,
+    role: Role,
+    currentUser: any,
+  ): Promise<Omit<User, 'password' | 'tokenVersion'>> {
     const target = await this.findOne(id);
 
     if (target.role === Role.SUPER_ADMIN) {
@@ -255,7 +306,15 @@ export class UserService {
     }
 
     target.role = role;
+    // 角色变化会改变权限，必须让旧令牌立即失效
+    target.tokenVersion = (target.tokenVersion ?? 0) + 1;
     const updated = await this.userRepository.save(target);
+
+    // 同时撤销该用户所有设备的会话，避免旧 access token 在 tokenVersion 校验前仍被使用
+    await this.sessionRepository.update(
+      { userId: target.id, revokedAt: IsNull() },
+      { revokedAt: new Date(), revokeReason: 'role_changed' },
+    );
 
     this.logger.log(`${currentUser.username} 将用户 ${target.username} 的角色修改为 ${role}`);
     return this.sanitize(updated);
@@ -317,7 +376,15 @@ export class UserService {
 
     const salt = await bcrypt.genSalt(10);
     user.password = await bcrypt.hash(plainNewPassword, salt);
+    // 改密码后旧 access/refresh/reauth 令牌全部失效
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     await this.userRepository.save(user);
+
+    // 撤销所有设备会话；改密码后必须重新登录
+    await this.sessionRepository.update(
+      { userId: user.id, revokedAt: IsNull() },
+      { revokedAt: new Date(), revokeReason: 'password_changed' },
+    );
 
     this.logger.log(`用户 ${user.username} 成功修改了密码（已通过再认证）`);
     return { message: '密码修改成功' };
@@ -334,9 +401,10 @@ export class UserService {
     }
   }
 
-  private sanitize(user: User): Omit<User, 'password'> {
+  private sanitize(user: User): Omit<User, 'password' | 'tokenVersion'> {
     const result = { ...user };
     delete (result as Partial<User>).password;
+    delete (result as Partial<User>).tokenVersion;
     return result;
   }
 }

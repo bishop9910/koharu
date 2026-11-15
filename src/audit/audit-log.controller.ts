@@ -37,6 +37,7 @@ export class AuditLogController {
         page: { type: 'number', example: 1 },
         limit: { type: 'number', example: 20 },
         totalPages: { type: 'number', example: 16 },
+        nextCursor: { type: 'string', nullable: true, description: '下一页游标；为 null 表示没有更多' },
       },
     },
   })

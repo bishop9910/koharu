@@ -2,14 +2,17 @@
 import { Global, Logger, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 import { LoginThrottleService } from './login-throttle.service.js';
+import { SessionService } from './session.service.js';
 import { JwtStrategy } from './strategies/jwt.strategy.js';
 import { ReauthGuard } from './guards/reauth.guard.js';
 import { UserModule } from '../user/user.module.js';
 import { SecurityModule } from '../common/security/security.module.js';
 import { PassportModule } from '@nestjs/passport'
+import { UserSession } from '../entities/user-session.entity.js';
 
 const INSECURE_FALLBACK_SECRET = 'default_secret';
 
@@ -17,6 +20,7 @@ const INSECURE_FALLBACK_SECRET = 'default_secret';
 @Module({
   imports: [
     UserModule, // 引入 UserModule 以使用 UserService
+    TypeOrmModule.forFeature([UserSession]),
     SecurityModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -40,7 +44,7 @@ const INSECURE_FALLBACK_SECRET = 'default_secret';
     PassportModule.register({ defaultStrategy: 'jwt' }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, LoginThrottleService, JwtStrategy, ReauthGuard],
-  exports:  [AuthService, PassportModule, JwtModule, ReauthGuard], 
+  providers: [AuthService, LoginThrottleService, SessionService, JwtStrategy, ReauthGuard],
+  exports: [AuthService, SessionService, PassportModule, JwtModule, ReauthGuard],
 })
 export class AuthModule {}

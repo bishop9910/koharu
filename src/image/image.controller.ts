@@ -143,11 +143,18 @@ export class ImageController {
         page: { type: 'number', example: 1 },
         limit: { type: 'number', example: 20 },
         totalPages: { type: 'number', example: 1 },
+        nextCursor: { type: 'string', nullable: true, description: '下一页游标；为 null 表示没有更多' },
       },
     },
   })
   async findMine(@Query() query: ListImagesQueryDto, @Req() req: any) {
-    return this.imageService.findMine(req.user.id, query.page ?? 1, query.limit ?? 20, query.status);
+    return this.imageService.findMine(
+      req.user.id,
+      query.page ?? 1,
+      query.limit ?? 20,
+      query.status,
+      query.cursor,
+    );
   }
 
   @Get('pending')
@@ -171,12 +178,13 @@ export class ImageController {
         page: { type: 'number', example: 1 },
         limit: { type: 'number', example: 20 },
         totalPages: { type: 'number', example: 1 },
+        nextCursor: { type: 'string', nullable: true, description: '下一页游标；为 null 表示没有更多' },
       },
     },
   })
   @ApiResponse({ status: 403, description: '权限不足：需要 MODERATOR 及以上角色' })
   async findPending(@Query() query: PaginationQueryDto) {
-    return this.imageService.findPending(query.page ?? 1, query.limit ?? 20);
+    return this.imageService.findPending(query.page ?? 1, query.limit ?? 20, query.cursor);
   }
 
   @Get()
@@ -195,12 +203,23 @@ export class ImageController {
         page: { type: 'number', example: 1 },
         limit: { type: 'number', example: 20 },
         totalPages: { type: 'number', example: 6 },
+        nextCursor: {
+          type: 'string',
+          nullable: true,
+          description: '下一页游标；为 null 表示没有更多',
+        },
       },
     },
   })
   @ApiResponse({ status: 403, description: '非审核员尝试按审核状态筛选' })
   async findAll(@Query() query: ListImagesQueryDto, @Req() req: any) {
-    return this.imageService.findAll(query.page ?? 1, query.limit ?? 20, query.status, req.user);
+    return this.imageService.findAll(
+      query.page ?? 1,
+      query.limit ?? 20,
+      query.status,
+      req.user,
+      query.cursor,
+    );
   }
 
   @Get(':id/thumbnail')

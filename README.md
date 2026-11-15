@@ -152,6 +152,7 @@ pnpm run start:dev
 
 # 生产模式（需先执行 pnpm run build）
 pnpm run build
+pnpm migration:run          # 应用未执行的数据库迁移；全新库先建基线
 pnpm run start:prod
 ```
 
@@ -162,15 +163,22 @@ pnpm run start:prod
 - OpenAPI YAML：`http://localhost:3000/api-yaml`
 - 根路径 `http://localhost:3000/`：托管 `server.frontend_dir` 下的前端产物，非 `/api`、`/api-doc` 的 GET 请求回退到 `index.html`（SPA 路由）
 
-### 5. 打包成 Windows 可执行文件（可选）
+### 5. 构建 Node.js 发布包（可选）
 
 ```bash
-pnpm add -D esbuild postject   # 一次性
-node scripts/package-sea.mjs   # 产物：dist-exe/{koharu.exe, node_modules/, configs/, adminInfo/, uploads/, logs/}
-cd dist-exe && .\koharu.exe    # 必须在本目录启动
+pnpm package:release   # 产物：release/koharu-0.1.4/ 与 koharu-0.1.4.tar.gz
 ```
 
-`sharp`、`bcrypt`、`pg`、`swagger-ui-dist` 是原生/磁盘依赖，所以产物是「exe + 依赖目录」而不是单文件。细节与已知坑见 [docs/05-config-and-deploy.md](docs/05-config-and-deploy.md#打包成-windows-可执行文件可选)。冒烟：`node scripts/smoke-packaged.mjs`（需先启动 exe）。
+发布包只含 `dist/`、生产 `package.json`、`pnpm-lock.yaml`、`configs/config.example.yaml` 与数据目录占位；服务器上：
+
+```bash
+pnpm install --prod --frozen-lockfile
+cp configs/config.example.yaml configs/config.yaml   # 修改数据库与 token.key
+pnpm migration:run
+pnpm start
+```
+
+发布包不含 devDependencies，构建在本地/CI 完成。详细结构与注意事项见 [docs/05-config-and-deploy.md](docs/05-config-and-deploy.md#构建-nodejs-运行包可选)。
 
 
 ---
@@ -264,8 +272,12 @@ auth:
 | POST | `/auth/login` | 登录，返回 Access/Refresh Token；失败次数超额返回 `429`（含 `retryAfterMs`） | 公开 |
 | POST | `/auth/refresh` | 刷新 Access Token | 公开 |
 | POST | `/auth/verify-password` | 再认证：校验当前账号密码，成功返回短期 `reauthToken`（放进 `X-Reauth-Token`） | 登录 |
+| POST | `/auth/logout` | 撤销当前会话并清 Cookie | 登录 |
+| GET | `/auth/sessions` | 查看自己的登录设备列表（含已撤销，`current` 标记当前设备） | 登录 |
+| DELETE | `/auth/sessions/:id` | 按设备撤销一个会话 | 登录（本人） |
+| POST | `/auth/sessions/revoke-others` | 撤销除当前设备外的全部会话 | 登录 |
 
-> 登录响应为 `{ accessToken, refreshToken, expiresIn, user: { id, username, role } }`，`expiresIn` 单位为**毫秒**；`role` 取值是大写的 `SUPER_ADMIN` / `ADMIN` / `MODERATOR` / `USER` / `GUEST`。
+> 登录响应为 `{ accessToken, refreshToken, expiresIn, user: { id, username, role } }`，`expiresIn` 单位为**毫秒**；`role` 取值是大写的 `SUPER_ADMIN` / `ADMIN` / `MODERATOR` / `USER` / `GUEST`。access / refresh / reauth token 都带 `sid`，服务端每次请求校验 `user_sessions`；`DELETE /auth/sessions/:id` 只踢一台设备，改密码/改角色会撤销全部会话并递增 `tokenVersion`。
 >
 > 敏感操作（改密码、删账号、改角色）需要先调 `POST /auth/verify-password` 拿到再认证票据，再在请求头带 `X-Reauth-Token: <reauthToken>`；票据默认 5 分钟有效（`auth.reauth.ttl_ms`），只能用于当前登录账号。
 
@@ -334,30 +346,30 @@ auth:
 | DELETE | `/albums/:id/like` | 取消点赞（幂等） | USER+ |
 | POST | `/albums/:id/favorite` | 收藏图集（幂等，返回最新统计） | USER+ |
 | DELETE | `/albums/:id/favorite` | 取消收藏（幂等） | USER+ |
-| POST | `/albums/:id/reports` | 举报图集（不能举报自己的图集） | USER+ |
-| POST | `/albums/:id/submit-review` | 被驳回后重新提交评审 | 本人 |
-| POST | `/albums/:id/review` | 整集评审：一次处理图集内全部待审图片并结案所有未结举报；驳回时可用 `rejectImageIds` 连带下架已过审图片 | MODERATOR+ |
+| POST | `/albums/:id/reports` | 举报图集或其中一张图片（不能举报自己的图集；body 可带 `imageId`） | USER+ |
+| POST | `/albums/:id/submit-review` | 被驳回后重新提交评审（重置本轮修改机会） | 本人 |
+| POST | `/albums/:id/review` | 整集评审：默认处理全部待审图片并结案所有未结举报；`imageDecisions` 可逐张给结论，驳回时可用 `rejectImageIds` 连带下架已过审图片 | MODERATOR+ |
 
-> **点赞/收藏统计**：`AlbumSummaryDto` 与 `AlbumDetailDto` 均带 `likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`；未登录时 `likedByMe` / `favoritedByMe` 固定为 `false`。点赞与收藏幂等，`POST` 重复调用不会重复计数。
+> **点赞/收藏统计**：`AlbumSummaryDto` 与 `AlbumDetailDto` 均带 `likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`；计数直接读 `albums` 的冗余列，点赞/收藏写操作在同一事务里增减。未登录时 `likedByMe` / `favoritedByMe` 固定为 `false`。
 >
 > **图集评审字段**：详情与列表额外返回 `reviewStatus`（`none` / `pending` / `approved` / `rejected`）、`reviewEditUsed`、`reviewSubmittedAt`、`reviewRound`、`reviewedAt`、`reviewRejectReason`；`reviewedBy` 只在服务端保存，不对外返回。
 >
-> **举报 → 待评审闭环**：举报提交后为 `pending`；审核员及以上在 `GET /album-reports` 查看并调 `verify` 核实，图集随即进入待评审名单（`reviewStatus=pending`），原主人获得**一次**修改机会；审核员用 `POST /albums/:id/review` 一次性评审图集内全部待审图片并结案全部未结举报，驳回时可带 `rejectImageIds` 下架指定已过审图片。所有者归档自己的待审图片也会自动进入名单。`pending` / `rejected` 期间图集对公众下线，驳回后必须重新提交并评审通过才恢复；已进入图集评审的图片不再出现在 `GET /images/pending`。
+> **举报 → 待评审闭环**：举报提交后为 `pending`，可举报整个图集或单张已过审图片（`imageId`）。图集级举报被 `verify` 核实后图集进入待评审名单（`reviewStatus=pending`），原主人获得**一次**修改机会；图片级举报被 `verify` 核实后只把该图置 `pending` 进入单图待审队列，不改变图集，由 `POST /images/:id/review` 单独结案并把举报置 `resolved`。审核员用 `POST /albums/:id/review` 默认一次评审图集内全部待审图片，也可用 `imageDecisions` 逐张给结论，并结案全部未结举报；驳回时可带 `rejectImageIds` 下架指定已过审图片。所有者归档自己的待审图片也会自动进入名单。`pending` / `rejected` 期间图集对公众下线，驳回后必须重新提交并评审通过才恢复；重新提交**会**重置修改机会，新一轮仍可改一次；已进入图集评审的图片不再出现在 `GET /images/pending`。
 
 ### album-reports（图集举报）
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| GET | `/album-reports` | 举报列表，支持 `?status=pending\|verified\|dismissed\|resolved` 与分页 | MODERATOR+ |
+| GET | `/album-reports` | 举报列表，支持 `?status=pending\|verified\|dismissed\|resolved`、分页与 `cursor` | MODERATOR+ |
 | GET | `/album-reports/:id` | 单条举报详情 | MODERATOR+ |
-| POST | `/album-reports/:id/verify` | 核实举报，把图集加入待评审名单 | MODERATOR+ |
+| POST | `/album-reports/:id/verify` | 核实举报：图集级送入待评审名单；图片级只把该图送入单图待审队列 | MODERATOR+ |
 | POST | `/album-reports/:id/dismiss` | 驳回举报（举报不成立） | MODERATOR+ |
 
 ### album-reviews（图集待评审）
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| GET | `/album-reviews/pending` | 待评审图集列表（含图集内图片、待审图片数与已核实举报，按提交时间正序） | MODERATOR+ |
+| GET | `/album-reviews/pending` | 待评审图集列表（含图集内图片、待审图片数与已核实举报，按提交时间正序，支持 `cursor`） | MODERATOR+ |
 
 ### tags（标签）
 
@@ -371,9 +383,10 @@ auth:
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
 | POST | `/avatars/:userId` | 提交头像（进待审核） | 本人 |
-| POST | `/avatars/:userId/review` | 审核头像（仅待审核投稿；响应 `{ message, status, avatar }`，拒绝时 `avatar` 为 `null`） | MODERATOR+ |
+| POST | `/avatars/:userId/review` | 审核头像（仅待审核投稿；响应 `{ message, status, rejectReason, avatar }`，拒绝时 `avatar` 为 `null`） | MODERATOR+ |
 | GET | `/avatars/pending` | **待审核头像队列**（含 `userId` 与用户名，按提交时间正序） | MODERATOR+ |
 | GET | `/avatars/:userId/pending/image` | 待审核头像图片流（审核前预览） | 本人或 MODERATOR+ |
+| GET | `/avatars/:userId/submission` | 最近一次头像投稿结果（含 `status`、`rejectReason`） | 本人或 MODERATOR+ |
 | GET | `/avatars/:userId/image` | 当前头像图片流 | 公开（仅已过审） |
 | DELETE | `/avatars/:userId` | 删除头像 | 本人/上级 |
 
@@ -391,23 +404,24 @@ auth:
 |---|---|
 | `POST /images`、`POST /images/:id/modify` | `{ message, image: ImageResponseDto }` |
 | `POST /images/:id/review`、`GET /images/:id` | `ImageResponseDto`（不含 `path`/`uploaderIp`/`reviewedBy`，含 `md5`） |
-| `GET /images` | `{ data: ImageListItemDto[], total, page, limit, totalPages }` |
-| `GET /images/my` | `{ data: MyImageListItemDto[], total, page, limit, totalPages }`（多 `rejectReason`、`archived`） |
-| `GET /images/pending` | `{ data: PendingImageDto[], total, page, limit, totalPages }`（多 `username`） |
+| `GET /images` | `{ data: ImageListItemDto[], total, page, limit, totalPages, nextCursor }`（cursor 模式） |
+| `GET /images/my` | `{ data: MyImageListItemDto[], total, page, limit, totalPages, nextCursor }`（多 `rejectReason`、`archived`） |
+| `GET /images/pending` | `{ data: PendingImageDto[], total, page, limit, totalPages, nextCursor }`（多 `username`） |
 | `GET /images/:id/sign` | `{ downloadUrl, expiresInMs }` |
-| `GET /albums`、`GET /albums/search` | `AlbumListDto`（`{ data: AlbumSummaryDto[], total, page, limit, totalPages }`） |
-| `GET /albums/favorites`、`GET /albums/liked` | `AlbumListDto`（`{ data: AlbumSummaryDto[], total, page, limit, totalPages }`） |
+| `GET /albums`、`GET /albums/search` | `AlbumListDto`（`{ data: AlbumSummaryDto[], total, page, limit, totalPages, nextCursor }`） |
+| `GET /albums/favorites`、`GET /albums/liked` | `AlbumListDto`（`{ data: AlbumSummaryDto[], total, page, limit, totalPages, nextCursor }`） |
 | `POST/DELETE /albums/:id/like`、`POST/DELETE /albums/:id/favorite` | `AlbumReactionDto`（`albumId`、`likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`） |
 | `POST /albums`、`GET/PATCH /albums/:id`、`POST /albums/:id/unlock`、`POST/DELETE /albums/:id/images`、`POST /albums/:id/submit-review` | `AlbumDetailDto`（`images` 项含 `thumbnailUrl`） |
 | `POST /albums/:id/reports`、`POST /album-reports/:id/verify`、`POST /album-reports/:id/dismiss` | `{ message, report: AlbumReportItemDto }` |
-| `GET /album-reports` | `AlbumReportListDto`（`{ data: AlbumReportItemDto[], total, page, limit, totalPages }`） |
-| `GET /album-reviews/pending` | `AlbumReviewListDto`（`{ data: AlbumReviewItemDto[], total, page, limit, totalPages }`） |
+| `GET /album-reports` | `AlbumReportListDto`（`{ data: AlbumReportItemDto[], total, page, limit, totalPages, nextCursor }`） |
+| `GET /album-reviews/pending` | `AlbumReviewListDto`（`{ data: AlbumReviewItemDto[], total, page, limit, totalPages, nextCursor }`） |
 | `POST /albums/:id/review` | `{ message, approvedImages, rejectedImages, album: AlbumDetailDto }` |
-| `GET /users` | `{ data: UserListItemDto[], total, page, limit, totalPages }`（不含 `updatedAt`/`deletedAt`） |
-| 其余 users 接口 | `UserResponseDto`（`Omit<User, 'password'>`） |
-| `GET /audit-logs` | `{ data: AuditLog[], total, page, limit, totalPages }` |
+| `GET /users` | `{ data: UserListItemDto[], total, page, limit, totalPages, nextCursor }`（不含 `updatedAt`/`deletedAt`） |
+| 其余 users 接口 | `UserResponseDto`（`Omit<User, 'password' \| 'tokenVersion'>`） |
+| `GET /audit-logs` | `{ data: AuditLog[], total, page, limit, totalPages, nextCursor }` |
 | `POST /avatars/:userId` | `{ message, submission: { id, status, createdAt } }` |
-| `POST /avatars/:userId/review` | `{ message, status: 'approved' \| 'rejected', avatar: { id, userId, createdAt } \| null }` |
+| `GET /avatars/:userId/submission` | `{ submissionId, userId, status, rejectReason, createdAt, updatedAt }` |
+| `POST /avatars/:userId/review` | `{ message, status: 'approved' \| 'rejected', rejectReason, avatar: { id, userId, createdAt } \| null }` |
 
 ---
 
@@ -420,12 +434,12 @@ auth:
 | [docs/README.md](./docs/README.md) | 索引、五分钟启动、目录结构、全局约定、审核闭环 |
 | [docs/01-architecture.md](./docs/01-architecture.md) | 分层、模块装配、请求生命周期、鉴权链、审核状态机、文件存储、审计、后台任务 |
 | [docs/02-auth-and-permissions.md](./docs/02-auth-and-permissions.md) | 角色层级、权限矩阵、登录流程、频控、游客可见性、审核规则 |
-| [docs/03-api.md](./docs/03-api.md) | 64 个操作的端点表、请求/响应 DTO 字段、curl 示例 |
+| [docs/03-api.md](./docs/03-api.md) | 69 个操作的端点表、请求/响应 DTO 字段、curl 示例 |
 | [docs/04-data-model.md](./docs/04-data-model.md) | 表结构、枚举、索引、级联与迁移注意 |
 | [docs/05-config-and-deploy.md](./docs/05-config-and-deploy.md) | 配置全键、构建启动、日志、图库密码运维、反向代理、上线检查清单 |
 | [docs/06-errors.md](./docs/06-errors.md) | 错误体、状态码语义、逐端点错误文案、重试建议 |
 | [docs/07-changes.md](./docs/07-changes.md) | 近期改动与已知限制 |
-| [docs/openapi.json](./docs/openapi.json) / [docs/openapi.yaml](./docs/openapi.yaml) | 从运行中的服务导出的 OpenAPI 3.0 规格（当前文件为 50 操作 / 30 schema，新增图集接口需按下方步骤重新导出） |
+| [docs/openapi.json](./docs/openapi.json) / [docs/openapi.yaml](./docs/openapi.yaml) | 从运行中的服务导出的 OpenAPI 3.0 规格（当前文件为 55 path / 69 operation / 44 schema，接口变动后需重新导出） |
 
 ---
 
@@ -436,7 +450,7 @@ auth:
 3. **密码安全**：`bcrypt` 加盐哈希存储，API 响应统一脱敏（`UserResponseDto` 剔除 password）。
 4. **认证与授权分层**：`JwtAuthGuard` 负责「你是谁」，`MinRoleGuard` 负责「你够不够格」，`OptionalJwtAuthGuard` 用于「游客默认放行、登录后多给权限」。
 5. **生产环境配置**：
-   - 将 `database.postgres.synchronize` 设为 `false`，改用 TypeORM Migration 管理表结构。
+   - 将 `database.postgres.synchronize` 设为 `false`，改用仓库内置的 TypeORM Migration（`pnpm migration:run`）管理表结构。
    - 替换 `server.token.key` 为安全的随机字符串。
    - 立即修改默认 `admin` 密码。
 6. **枚举变更注意**：Postgres 枚举（如 `role`、`visibility`）在 `synchronize` 下不会自动修改已存在的枚举类型，上线后请用 Migration 处理枚举/字段变更。

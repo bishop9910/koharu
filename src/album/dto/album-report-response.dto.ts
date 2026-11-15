@@ -37,6 +37,13 @@ export class AlbumReportBriefDto {
   @ApiProperty({ format: 'uuid' })
   id: string;
 
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: '被举报的图片 id；为 null 时表示举报整个图集',
+  })
+  imageId: string | null;
+
   @ApiProperty()
   reason: string;
 
@@ -59,6 +66,13 @@ export class AlbumReportItemDto {
 
   @ApiProperty({ format: 'uuid' })
   albumId: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: '被举报的图片 id；为 null 时表示举报整个图集',
+  })
+  imageId: string | null;
 
   @ApiProperty({ type: AlbumReportAlbumDto })
   album: AlbumReportAlbumDto;

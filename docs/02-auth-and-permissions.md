@@ -50,6 +50,10 @@
 | `POST /api/auth/login` | 公开 | 用户名+密码，可选 RSA 加密传输；失败过多 429 |
 | `POST /api/auth/refresh` | 公开 | 用 refreshToken 换新的 accessToken |
 | `POST /api/auth/verify-password` | USER+（本人） | 再认证：校验当前账号密码，返回短期 `reauthToken` |
+| `POST /api/auth/logout` | USER+ | 撤销当前会话并清 Cookie |
+| `GET /api/auth/sessions` | USER+ | 列出自己的会话（含已撤销），标记 `current` |
+| `DELETE /api/auth/sessions/{id}` | USER+（本人） | 按设备撤销一个会话；不存在/不属于自己 → 404 |
+| `POST /api/auth/sessions/revoke-others` | USER+ | 撤销除当前会话外的全部会话 |
 
 ### 用户
 
@@ -59,11 +63,15 @@
 | `GET /api/users/{id}/public` | 公开（只有 id/username/bio/role/avatar） |
 | `GET /api/users/me` | USER+（本人） |
 | `PATCH /api/users/me/password` | USER+（本人）+ 再认证票据；不再要求 `oldPassword` |
-| `GET /api/users` | MODERATOR+ |
+| `GET /api/users` | MODERATOR+，按调用者层级过滤 |
 | `GET /api/users/{id}` | 本人 或 `canManageTarget` |
 | `PATCH /api/users/{id}` | 本人 或 `canManageTarget`；用户名仅本人可改 |
 | `DELETE /api/users/{id}` | 本人 或 `canManageTarget` + 再认证票据；SUPER_ADMIN 永不 |
 | `PATCH /api/users/{id}/role` | MODERATOR+ 且受 `canManageTarget` + `assignableRoles` 双重限制，另需再认证票据 |
+
+- `GET /api/users` 只返回调用者能管理的层级：SUPER_ADMIN 全部；ADMIN 看 MODERATOR/USER/GUEST；MODERATOR 只看 USER/GUEST。
+- `PATCH /api/users/{id}` 的 `emailVerified` 只有 ADMIN+ 能改，其他角色传入返回 403。
+- 改密码、改角色会递增 `users.tokenVersion`，并撤销该用户全部未撤销会话，旧 access / refresh / reauth token 立即失效。日常只踢掉某一台设备用 `DELETE /auth/sessions/{id}`，不需要改全局版本。
 
 ### 图片
 
@@ -106,9 +114,9 @@
 | `POST /api/albums/{id}/unlock` | ADMIN+ 且 `canManageTarget`（对图集 owner 的角色） | 解锁并恢复 `public` |
 | `GET /api/albums/favorites`、`/api/albums/liked` | USER+ | 只返回自己的收藏 / 点赞记录，且会过滤掉当前已不可见的私有、`pending`、`rejected` 图集 |
 | `POST` / `DELETE /api/albums/{id}/like`、`/favorite` | USER+ | 幂等；私有、`pending`、`rejected` 图集对非本人、非 MODERATOR+ 一律 404 |
-| `POST /api/albums/{id}/reports` | USER+ | 不能举报自己的图集（400）；同一用户对同一图集已有 `pending` / `verified` 举报时 409；`pending` / `rejected` 图集一律 404 |
+| `POST /api/albums/{id}/reports` | USER+ | 不能举报自己的图集（400）；同一用户对同一图集（或同一张图）已有 `pending` / `verified` 举报时 409；`imageId` 必须是本图集内图片；`pending` / `rejected` 图集一律 404 |
 | `POST /api/albums/{id}/submit-review` | 本人（owner） | 仅 `rejected` 图集可重新提交；已在 `pending` 返回 409 |
-| `POST /api/albums/{id}/review` | MODERATOR+，且不能审自己拥有的图集（ADMIN+ 或已加入自审赦免名单时除外） | 整集评审；待审图片中含自己上传的图片也会拒绝；驳回时可用 `rejectImageIds` 下架本图集内已过审的图片 |
+| `POST /api/albums/{id}/review` | MODERATOR+，且不能审自己拥有的图集（ADMIN+ 或已加入自审赦免名单时除外） | 整集评审；`imageDecisions` 可逐张决定待审图片；待审图片中含自己上传的图片也会拒绝；驳回时可用 `rejectImageIds` 下架本图集内已过审的图片 |
 | `GET /api/tags` | 公开 | — |
 | `POST /api/tags` | MODERATOR+ | 重名 409 |
 | `DELETE /api/tags/{id}` | ADMIN+ | 同时从所有图集移除该标签 |
@@ -117,11 +125,11 @@
 
 图集可作为一次审核单元，有两个进入评审的入口，和个人图片审核互不替代：
 
-1. 任意 USER+ 可举报一个图集；同一图集同时只保留一条该用户的待处理举报。`MODERATOR+` 通过 `GET /api/album-reports` 收取举报，`POST /api/album-reports/{id}/verify` 核实后，举报置 `verified`、图集 `reviewStatus=pending`；`dismiss` 则直接驳回举报。
+1. 任意 USER+ 可举报一个图集或其中一张**已过审**图片（body 带 `imageId`）；同一用户对同一图集/同一图片同时只保留一条待处理举报。`MODERATOR+` 通过 `GET /api/album-reports` 收取举报：图集级举报 `verify` 后举报置 `verified`、图集 `reviewStatus=pending`；图片级举报 `verify` 后只把这张图置 `pending` 送入单图待审队列，不改变图集状态（图集已 `rejected` 时图片维持原状态，举报仍置 `verified` 并备注）。`dismiss` 则直接驳回举报。
 2. 图集所有者也可以把**自己刚上传、还在待审**的图片归档进图集（`POST /api/albums/{id}/images`）。新增待审图片时，`none` / `approved` 的图集自动进入 `pending`，不需要额外提交；已驳回的图集仍由所有者调 `submit-review` 重新进入。
-3. 图集所有者本轮有**一次修改机会**（`reviewEditUsed` 记录）：`pending` 期间可改；若图集被驳回且修改机会已用掉，则不能再改，只能 `POST /api/albums/{id}/submit-review` 原样重新提交。
-4. `POST /api/albums/{id}/review` 是**整集评审**：一次请求批量处理该图集内所有 `status=pending` 的图片（通过→`approved`，驳回→`rejected` 并写入原因），同时把该图集所有未结举报结案（`verified`→`resolved`，`pending`→`dismissed`）；驳回时可额外传 `rejectImageIds`，把本图集内指定的已过审图片一并下架。`pending` / `rejected` 期间图集对非所有者、非 staff 隐藏；驳回后只有重新评审通过才会回到公开列表。
-5. 已经进入整集评审的图片不会出现在 `GET /api/images/pending`，单图审核队列与图集评审队列不重叠。
+3. 图集所有者本轮有**一次修改机会**（`reviewEditUsed` 记录）：`pending` 期间可改；若图集被驳回且修改机会已用掉，则不能再改，只能 `POST /api/albums/{id}/submit-review` 重新提交。重新提交**会**重置 `reviewEditUsed`（新一轮重新获得一次修改机会）；举报核实、归档待审图片重新进入评审时也会重置。
+4. `POST /api/albums/{id}/review` 是**整集评审**：默认一次请求批量处理该图集内所有 `status=pending` 的图片（通过→`approved`，驳回→`rejected` 并写入原因）；需要逐张区分时传 `imageDecisions[]`（只对待审图片生效）。评审同时把该图集所有未结举报结案（`verified`→`resolved`，`pending`→`dismissed`）；驳回时可额外传 `rejectImageIds`，把本图集内指定的已过审图片一并下架。`pending` / `rejected` 期间图集对非所有者、非 staff 隐藏；驳回后只有重新评审通过才会回到公开列表。
+5. 已经进入整集评审的图片不会出现在 `GET /api/images/pending`，单图审核队列与图集评审队列不重叠；图片级举报核实后图片走单图队列，由 `POST /api/images/{id}/review` 单独结案，单图审核通过/驳回会同时把该图的 `verified` 举报置 `resolved`。
 
 ### 图集举报队列与待评审名单
 
@@ -197,11 +205,15 @@ RSA 密钥对在首次启动时生成到 `configs/rsa_private.pem`（权限 600�
 | access token 有效期 | 24 小时 | `server.token.timeout` |
 | refresh token 有效期 | 8 天 | `server.token.refresh_timeout` |
 | 签名算法 | HS256 | — |
-| payload | access/refresh：`{ sub, purpose: "access" \| "refresh", iat, exp }`；再认证票据：`{ sub, purpose: "reauth", iat, exp }` | — |
+| payload | access/refresh：`{ sub, ver, sid, purpose: "access" \| "refresh", iat, exp }`；再认证票据：`{ sub, ver, sid, purpose: "reauth", iat, exp }` | — |
 
 `purpose` 用来区分令牌用途：`JwtStrategy` 只接受 `purpose` 为空（旧令牌）或 `"access"` 的令牌，`refresh` 接口只接受 `purpose` 为空或 `"refresh"` 的令牌，再认证票据（`"reauth"`）两个入口都进不去。
 
+`sid` 是登录时写入 `user_sessions` 的会话 id。`JwtStrategy`、`ReauthGuard`、`refreshToken` 都会校验它对应的会话存在、未撤销、未过期；撤销某台设备后，该设备上的 access / refresh / reauth 全部立即 401。没有 `sid` 的旧 token 一律拒绝，升级后需要重新登录。
+
 `role` 不在 token 里。每次请求由 `JwtStrategy` 用 `sub` 回库查 `{ id, username, role }`，所以管理员改角色会**立刻生效**，不需要等 token 过期；代价是每个受保护请求多一次主键查询。
+
+`ver` 是签发时的 `users.tokenVersion`。改密码、改角色会把该列 +1，并撤销该用户全部会话；`JwtStrategy`、`ReauthGuard`、`refreshToken` 都会比对 `ver` 与库里的值，不匹配返回 401。旧 token 没有 `ver` 按 0 处理。这是全局兜底；按设备撤销用 `DELETE /auth/sessions/{id}`，不需要动版本号。
 
 刷新：
 

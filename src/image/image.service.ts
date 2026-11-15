@@ -18,11 +18,14 @@ import * as crypto from 'crypto';
 import sharp from 'sharp';
 import { Image } from '../entities/image.entity.js';
 import { Album } from '../entities/album.entity.js';
+import { AlbumReport } from '../entities/album-report.entity.js';
 import { FileService } from '../common/file/file.service.js';
 import { calculateMD5 } from '../common/utils/hash.util.js';
 import { mimeFromPath } from '../common/utils/mime.util.js';
+import { decodeCursor, encodeCursor } from '../common/utils/cursor.util.js';
 import { ImageStatus } from '../enums/image-status.enum.js';
 import { AlbumReviewStatus } from '../enums/album-review-status.enum.js';
+import { ReportStatus } from '../enums/report-status.enum.js';
 import { Role } from '../enums/role.enum.js';
 import { isStaff, canManageTarget } from '../common/utils/role.util.js';
 import { ImageResponseDto } from './dto/image-response.dto.js';
@@ -45,6 +48,8 @@ export class ImageService {
     private imageRepository: Repository<Image>,
     @InjectRepository(Album)
     private albumRepository: Repository<Album>,
+    @InjectRepository(AlbumReport)
+    private reportRepository: Repository<AlbumReport>,
     private fileService: FileService,
     private libraryCrypto: LibraryCryptoService,
     private reviewExemption: ReviewExemptionService,
@@ -224,39 +229,83 @@ export class ImageService {
       throw new ConflictException('图片审核状态已被其他审核员变更，请刷新后重试');
     }
 
+    // 图片级举报只结这一张图的已核实举报；图集级举报由整集评审统一结案。
+    await this.reportRepository.update(
+      { imageId, status: ReportStatus.VERIFIED },
+      {
+        status: ReportStatus.RESOLVED,
+        handledBy: reviewerId,
+        handledAt: new Date(),
+        resolutionNote: status === ImageStatus.APPROVED
+          ? '图片审核通过'
+          : `图片审核驳回：${reason ?? ''}`,
+      },
+    );
+
     this.logger.log(`审核员 ${reviewerId} 将图片 ${imageId} 状态更新为: ${status}`);
     const updated = await this.imageRepository.findOne({ where: { id: imageId } });
     if (!updated) throw new NotFoundException('图片不存在');
     return this.toDetailDto(updated);
   }
 
-  async findAll(page: number, limit: number, status?: ImageStatus, currentUser?: any) {
+  async findAll(
+    page: number,
+    limit: number,
+    status?: ImageStatus,
+    currentUser?: any,
+    cursor?: string,
+  ) {
     const skip = (page - 1) * limit;
 
     if (status && !isStaff(currentUser?.role)) {
       throw new ForbiddenException('仅审核员及以上角色可按审核状态筛选图片');
     }
 
-    const [images, total] = await this.imageRepository.findAndCount({
-      where: { status: status ?? ImageStatus.APPROVED },
-      select: {
-        id: true,
-        filename: true,
-        thumbnailPath: true,
-        mimeType: true,
-        size: true,
-        width: true,
-        height: true,
-        userId: true,
-        status: true,
-        createdAt: true,
-      },
-      skip,
-      take: limit,
-      order: {
-        createdAt: 'DESC',
-      },
-    });
+    const where = { status: status ?? ImageStatus.APPROVED };
+    let images: Image[];
+    let nextCursor: string | null = null;
+
+    if (cursor) {
+      const decoded = decodeCursor(cursor);
+      const rows = await this.imageRepository
+        .createQueryBuilder('image')
+        .where('image.status = :status', { status: where.status })
+        .andWhere(
+          '(image.createdAt < :cursorAt OR (image.createdAt = :cursorAt AND image.id < :cursorId))',
+          { cursorAt: decoded.createdAt, cursorId: decoded.id },
+        )
+        .orderBy('image.createdAt', 'DESC')
+        .addOrderBy('image.id', 'DESC')
+        .take(limit + 1)
+        .getMany();
+      const hasMore = rows.length > limit;
+      images = hasMore ? rows.slice(0, limit) : rows;
+      const last = images[images.length - 1];
+      nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+    } else {
+      images = await this.imageRepository.find({
+        where,
+        select: {
+          id: true,
+          filename: true,
+          thumbnailPath: true,
+          mimeType: true,
+          size: true,
+          width: true,
+          height: true,
+          userId: true,
+          status: true,
+          createdAt: true,
+        },
+        skip,
+        take: limit,
+        order: {
+          createdAt: 'DESC',
+        },
+      });
+    }
+
+    const total = await this.imageRepository.count({ where });
 
     return {
       data: images.map((image) => this.toListImage(image)),
@@ -264,6 +313,7 @@ export class ImageService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -271,12 +321,12 @@ export class ImageService {
    * 待审核队列：审核界面靠它拿到 id 再去调 POST /images/:id/review。
    * 按上传时间正序（先来先审），并带上上传者用户名，省去审核员再查一次用户。
    */
-  async findPending(page: number, limit: number) {
+  async findPending(page: number, limit: number, cursor?: string) {
     const skip = (page - 1) * limit;
 
     // 已经进入整集评审的图片交给图集评审统一处理，不再出现在单图队列里，
     // 否则同一张图会被两个入口抢着审，结论互相覆盖。
-    const [images, total] = await this.imageRepository
+    const qb = this.imageRepository
       .createQueryBuilder('image')
       .leftJoinAndSelect('image.user', 'user')
       .where('image.status = :status', { status: ImageStatus.PENDING })
@@ -290,9 +340,23 @@ export class ImageService {
         { albumReviewStatuses: [AlbumReviewStatus.PENDING, AlbumReviewStatus.REJECTED] },
       )
       .orderBy('image.createdAt', 'ASC')
-      .skip(skip)
-      .take(limit)
-      .getManyAndCount();
+      .addOrderBy('image.id', 'ASC');
+
+    if (cursor) {
+      const decoded = decodeCursor(cursor);
+      qb.andWhere('(image.createdAt > :cursorAt OR (image.createdAt = :cursorAt AND image.id > :cursorId))', {
+        cursorAt: decoded.createdAt,
+        cursorId: decoded.id,
+      }).take(limit + 1);
+    } else {
+      qb.skip(skip).take(limit);
+    }
+
+    const [rows, total] = await qb.getManyAndCount();
+    const hasMore = Boolean(cursor) && rows.length > limit;
+    const images = hasMore ? rows.slice(0, limit) : rows;
+    const last = images[images.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
 
     return {
       data: images.map((image: any) => ({
@@ -313,36 +377,81 @@ export class ImageService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
-  async findMine(userId: string, page: number, limit: number, status?: ImageStatus) {
+  async findMine(userId: string, page: number, limit: number, status?: ImageStatus, cursor?: string) {
     const skip = (page - 1) * limit;
+    const where: any = { userId, ...(status ? { status } : {}) };
 
-    const [images, total] = await this.imageRepository.findAndCount({
-      where: { userId, ...(status ? { status } : {}) },
-      select: {
-        id: true,
-        filename: true,
-        thumbnailPath: true,
-        mimeType: true,
-        size: true,
-        width: true,
-        height: true,
-        status: true,
-        rejectReason: true,
-        userId: true,
-        createdAt: true,
-      },
-      relations: {
-        albums: true,
-      },
-      skip,
-      take: limit,
-      order: {
-        createdAt: 'DESC',
-      },
-    });
+    const total = await this.imageRepository.count({ where });
+
+    let images: any[];
+    let nextCursor: string | null = null;
+
+    if (cursor) {
+      const decoded = decodeCursor(cursor);
+      const qb = this.imageRepository
+        .createQueryBuilder('image')
+        .leftJoinAndSelect('image.albums', 'album')
+        .select([
+          'image.id',
+          'image.filename',
+          'image.thumbnailPath',
+          'image.mimeType',
+          'image.size',
+          'image.width',
+          'image.height',
+          'image.status',
+          'image.rejectReason',
+          'image.userId',
+          'image.createdAt',
+        ])
+        .where('image.userId = :userId', { userId })
+        .andWhere('(image.createdAt < :cursorAt OR (image.createdAt = :cursorAt AND image.id < :cursorId))', {
+          cursorAt: decoded.createdAt,
+          cursorId: decoded.id,
+        })
+        .orderBy('image.createdAt', 'DESC')
+        .addOrderBy('image.id', 'DESC')
+        .take(limit + 1);
+
+      if (status) {
+        qb.andWhere('image.status = :status', { status });
+      }
+
+      const rows = await qb.getMany();
+      const hasMore = rows.length > limit;
+      images = hasMore ? rows.slice(0, limit) : rows;
+      const last = images[images.length - 1];
+      nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
+    } else {
+      images = await this.imageRepository.find({
+        where,
+        select: {
+          id: true,
+          filename: true,
+          thumbnailPath: true,
+          mimeType: true,
+          size: true,
+          width: true,
+          height: true,
+          status: true,
+          rejectReason: true,
+          userId: true,
+          createdAt: true,
+        },
+        relations: {
+          albums: true,
+        },
+        skip,
+        take: limit,
+        order: {
+          createdAt: 'DESC',
+        },
+      });
+    }
 
     const data = images.map((img: any) => {
       const { albums, ...rest } = img;
@@ -359,6 +468,7 @@ export class ImageService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 

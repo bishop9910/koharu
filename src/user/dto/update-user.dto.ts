@@ -1,5 +1,5 @@
 // src/user/dto/update-user.dto.ts
-import { IsString, IsEmail, IsOptional, MinLength } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsBoolean, MinLength } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 /**
@@ -22,4 +22,12 @@ export class UpdateUserDto {
   @IsOptional()
   @IsString()
   bio?: string;
+
+  @ApiPropertyOptional({
+    description: '邮箱验证状态；仅 ADMIN 及以上可修改。当前没有邮件验证流程，用于管理员手动标记',
+    example: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  emailVerified?: boolean;
 }

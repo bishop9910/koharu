@@ -14,6 +14,7 @@ import { User } from './user.entity.js';
 import { ReportStatus } from '../enums/report-status.enum.js';
 import type { Relation } from 'typeorm';
 import type { Album } from './album.entity.js';
+import type { Image } from './image.entity.js';
 
 /**
  * 图集举报。审核员核实（verified）后图集进入待评审名单；
@@ -34,6 +35,19 @@ export class AlbumReport {
   @ManyToOne('Album', { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'albumId' })
   album: Relation<Album>;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: '被举报的图片 id；为 null 时表示举报整个图集',
+  })
+  @Column({ type: 'uuid', nullable: true })
+  @Index()
+  imageId: string | null;
+
+  @ManyToOne('Image', { onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'imageId' })
+  image: Relation<Image> | null;
 
   @ApiPropertyOptional({ format: 'uuid', nullable: true, description: '举报人 id，举报人注销后为 null' })
   @Column({ type: 'uuid', nullable: true })

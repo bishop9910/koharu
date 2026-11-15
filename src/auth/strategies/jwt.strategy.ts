@@ -4,6 +4,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { UserService } from '../../user/user.service.js';
+import { SessionService } from '../session.service.js';
 import { JwtPayload, AuthenticatedUser } from '../interfaces/jwt-payload.interface.js';
 import { AUTH_COOKIE_NAME } from '../../common/constants.js';
 
@@ -31,6 +32,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     configService: ConfigService,
     private userService: UserService,
+    private sessionService: SessionService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
@@ -61,12 +63,27 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('用户不存在或已被删除');
     }
 
+    // 旧令牌没有 ver 字段，按 0 处理；改密码/改角色后 tokenVersion 递增，旧令牌立即失效
+    if ((payload.ver ?? 0) !== (user.tokenVersion ?? 0)) {
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
+    }
+
+    // 按设备撤销：每个令牌都绑定一行会话，会话被撤销或过期后立即 401
+    if (!payload.sid) {
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
+    }
+    const session = await this.sessionService.findActive(payload.sid, user.id);
+    if (!session) {
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
+    }
+
     // 角色与用户名一律从数据库读取，绝不使用 JWT 载荷中的任何权限信息，
     // 供后续的 Controller、MinRoleGuard 与业务服务使用。
     return {
       id: user.id,
       username: user.username,
       role: user.role,
+      sid: payload.sid,
     };
   }
 }

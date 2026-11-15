@@ -2,6 +2,8 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { JwtPayload } from '../interfaces/jwt-payload.interface.js';
+import { UserService } from '../../user/user.service.js';
+import { SessionService } from '../session.service.js';
 
 /**
  * 敏感操作前的再认证守卫。
@@ -15,9 +17,13 @@ import { JwtPayload } from '../interfaces/jwt-payload.interface.js';
  */
 @Injectable()
 export class ReauthGuard implements CanActivate {
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly userService: UserService,
+    private readonly sessionService: SessionService,
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
     const user = req.user;
     if (!user?.id) {
@@ -42,6 +48,21 @@ export class ReauthGuard implements CanActivate {
     }
     if (payload.sub !== user.id) {
       throw new UnauthorizedException('再认证票据与当前登录账号不匹配');
+    }
+    if (!payload.sid || payload.sid !== user.sid) {
+      throw new UnauthorizedException('再认证票据与当前登录会话不匹配，请重新验证密码');
+    }
+
+    // 改密码/改角色后旧票据立即失效，避免票据在有效期内被继续使用
+    const currentUser = await this.userService.findByIdForAuth(user.id);
+    if (!currentUser || (payload.ver ?? 0) !== (currentUser.tokenVersion ?? 0)) {
+      throw new UnauthorizedException('再认证票据已失效，请重新验证密码');
+    }
+
+    // 当前会话被按设备撤销后，再认证票据也不能继续使用
+    const session = await this.sessionService.findActive(payload.sid, user.id);
+    if (!session) {
+      throw new UnauthorizedException('再认证票据已失效，请重新验证密码');
     }
 
     return true;

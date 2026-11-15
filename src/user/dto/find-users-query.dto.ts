@@ -1,5 +1,5 @@
 // src/user/dto/find-users-query.dto.ts
-import { IsOptional, IsInt, Min, Max } from 'class-validator';
+import { IsOptional, IsInt, IsString, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -29,4 +29,11 @@ export class FindUsersQueryDto {
   @Min(1, { message: '每页数量必须大于等于 1' })
   @Max(100, { message: '每页数量不能超过 100' }) // 防止恶意请求拉取过多数据
   limit?: number = 20;
+
+  @ApiPropertyOptional({
+    description: '游标分页：传上一页响应里的 nextCursor 后忽略 page；与 page/limit 二选一',
+  })
+  @IsOptional()
+  @IsString()
+  cursor?: string;
 }

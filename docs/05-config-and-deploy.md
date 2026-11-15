@@ -30,6 +30,8 @@
 | `token.timeout` | `86400000` | access token 有效期（毫秒，1 天） |
 | `token.refresh_timeout` | `691200000` | refresh token 有效期（毫秒，8 天） |
 | `cookie_secure` | `false` | 登录/刷新时下发的 `koharu_token` Cookie 是否带 `Secure`。反向代理后启用 HTTPS 时应设为 `true` |
+| `trust_proxy` | `false`（仓库 `configs/config.yaml` 为 `1`） | 信任几跳反向代理；挂 Nginx 时设 `1`，否则 `req.ip` 全是代理地址 |
+| `cors_origins` | `[]` | 允许跨域的源白名单；为空时不启用 CORS（适合同源部署）。填了才 `enableCors`，并带 `credentials: true` |
 
 > `token.key` 同时用于 `createSignature(imageId:expires)`，换密钥会让已发出的下载链接立即失效。
 
@@ -148,67 +150,69 @@ Environment=NODE_ENV=production
 WantedBy=multi-user.target
 ```
 
-### 打包成 Windows 可执行文件（可选）
+### 构建 Node.js 运行包（可选）
 
-`scripts/package-sea.mjs` 用 Node 官方的 SEA（Single Executable Application）把服务打成 `koharu.exe`，适合把后端直接丢给一台装有 PostgreSQL 的 Windows 机器。
+把后端打成一个小型发布包，服务器只装运行时依赖：
 
 ```bash
-pnpm add -D esbuild postject     # 只需一次
-node scripts/package-sea.mjs     # 产物在 dist-exe/
+pnpm package:release        # 先 nest build，再生成 release/koharu-0.1.4/
 ```
 
 产物结构：
 
 ```text
-dist-exe/
-├─ koharu.exe            # 90 MB 左右（内含 Node 22 + 打包后的应用代码）
-├─ node_modules/         # 只放原生模块与必须落盘的包：sharp、@img/sharp-win32-x64、bcrypt、pg、strtok3、swagger-ui-dist
-├─ configs/              # 从项目复制来的配置（含 RSA 密钥对）
-├─ adminInfo/            # seed 写入 admin 与图库密码
-├─ uploads/              # images / avatars / image_cache
-└─ logs/                 # error / combined
+release/koharu-0.1.4/
+├─ dist/                 # nest build 产物
+├─ package.json          # 只含 dependencies 与 start / migration 脚本
+├─ pnpm-lock.yaml
+├─ configs/              # config.example.yaml，复制为 config.yaml 后修改
+├─ uploads/              # images / image_cache / avatars（空目录）
+├─ logs/
+├─ adminInfo/            # 首次启动生成初始管理员密码
+├─ frontend/dist/        # 可选，放入前端构建产物
+├─ docs/openapi.*
+└─ README_deploy.md
 ```
 
-启动方式：`cd dist-exe && .\koharu.exe`（**必须**从 `dist-exe` 目录启动，配置、上传、日志都按当前工作目录解析）。
+同目录还会生成 `koharu-0.1.4.tar.gz`。上传解压后：
 
-为什么不是真单文件：
+```bash
+pnpm install --prod --frozen-lockfile
+cp configs/config.example.yaml configs/config.yaml   # 修改数据库与 token.key
+pnpm migration:run
+pnpm start
+```
 
-| 依赖 | 原因 |
-|---|---|
-| `sharp` | 运行时按自身路径找 `@img/sharp-win32-x64` 里的 libvips DLL 与 `.node`，必须留在磁盘上 |
-| `bcrypt` | `.node` 原生插件无法塞进可执行文件 |
-| `pg` | TypeORM 通过 `createRequire()` 在运行时加载驱动 |
-| `swagger-ui-dist` | `@nestjs/swagger` 从磁盘读静态资源 |
+说明：
 
-打包脚本已经处理的四个坑（改动前请先读脚本注释）：
-
-1. `import.meta.url` 在 CJS 产物里是空对象，而 `@nestjs/typeorm` 在模块顶层用它 `createRequire` → 脚本把占位符替换成 `process.execPath`。
-2. SEA 的全局 `require()` 只能载内置模块，TypeORM 的 `PlatformTools.load()` 会因此报「Postgres package has not been found installed」→ 脚本注入 `__seaRequire`（先按 exe 同级 `node_modules` 解析，再退回启动目录）并改写该函数。
-3. `file-type` 用动态 `import('strtok3')`，SEA 里解析不到 → 脚本改写 `importAtRuntime` 并对 `strtok3` 一并出包。
-4. esbuild 会把重名类改名（`class Avatar` → `class Avatar2`），而 TypeORM 的实体关系按 `target.name` 字符串解析 → 必须带 `--keep-names`。
-
-冒烟脚本：先在 `dist-exe` 下启动 exe，再在项目根目录 `node scripts/smoke-packaged.mjs`，覆盖登录（bcrypt）、待审核队列（pg）、打包后的 Swagger、上传与缩略图（sharp）。
+- 发布包不含 devDependencies，构建必须在本地/CI 完成。
+- 必须在解压目录启动，配置、上传、日志都按 `process.cwd()` 解析。
+- `configs/` 不会携带开发库的配置和密钥，首次启动会生成默认配置；生产环境务必修改数据库连接与 `server.token.key`。
+- 服务器上需要 Node.js 22+ 与 pnpm（可用 `corepack enable pnpm` 启用）。
 
 ## 5. 反向代理注意事项
 
-服务端取客户端 IP 用的是 `req.ip`，而应用**没有配置 `trust proxy`**。如果前面挂了 Nginx 且用 `proxy_pass` 直连，所有请求的 `req.ip` 都会变成 `127.0.0.1`，直接导致：
+服务端取客户端 IP 用的是 `req.ip`。应用在启动时读取 `server.trust_proxy` 并执行 `app.set('trust proxy', ...)`；仓库的 `configs/config.yaml` 已设为 `1`，`default.ts` 默认 `false`。如果前面挂了 Nginx 却把 `trust_proxy` 留在 `false`，所有请求的 `req.ip` 都会变成 `127.0.0.1`，直接导致：
 
 - 登录频控的 IP 桶退化成「全站共用一个 20 次的计数」；
 - `images.uploaderIp` 记录的都是代理地址，「同 IP 每日 500 张」的限制形同虚设；
 - 审计日志里的 `ip` 全部失真。
 
-两种修法（二选一）：
+正确做法是**两边都配**：应用信任一跳代理，Nginx 透传真实 IP。
 
-```ts
-// 方案 A：在 main.ts 里信任一跳代理
-app.set('trust proxy', 1);
+```yaml
+# configs/config.yaml
+server:
+  trust_proxy: 1
 ```
 
 ```nginx
-# 方案 B：Nginx 透传真实 IP
+# Nginx 透传真实 IP
 proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
+
+应用侧对应 `app.set('trust proxy', 1)`，等价于信任最近一跳代理的 `X-Forwarded-For`；如果前面有多层代理，把 `trust_proxy` 改成跳数（或 Express 支持的网段写法）。
 
 只为 `/api` 做代理时注意保留前缀：
 
@@ -218,6 +222,16 @@ location /api/ {
     client_max_body_size 25m;           # 上传上限 20MB，留点余量
 }
 ```
+
+前后端不同源时，把前端源填进 `server.cors_origins`：
+
+```yaml
+server:
+  cors_origins:
+    - https://example.com
+```
+
+为空数组时不调用 `enableCors`，浏览器跨域请求会被拦截；填了之后允许这些源带 Cookie 访问。`Access-Control-Allow-Origin` 只会回显白名单内的源。
 
 ## 6. 图库密码运维
 
@@ -250,7 +264,9 @@ location /api/ {
 | `configs/rsa_private.pem` | 权限 `0600`，不进版本库 |
 | `adminInfo/info.json` | 首次登录后改密码，然后删除该文件 |
 | `upload.dir` / `logs` | 所在磁盘留足空间；`logs` 需可写 |
-| 反向代理 | 按 §5 处理真实 IP |
+| 反向代理 | 按 §5 设置 `server.trust_proxy: 1` 并透传 `X-Forwarded-For` |
+| CORS | 前后端不同源时在 `server.cors_origins` 填前端源白名单 |
+| 数据库迁移 | 启动新版本前执行 `pnpm build && pnpm migration:run`；全新库先建基线 |
 | `adminInfo/` | 必须可写（图库密码回写），权限 `0600` |
 | `library_secrets` | 与 `uploads/` 同等重要：两者一起备份，缺一不可解密 |
 | 备份 | `pg_dump` + `uploads/` 目录，两者要一起备份（库里的 `path` 指向文件） |

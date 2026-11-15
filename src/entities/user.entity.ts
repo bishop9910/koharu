@@ -46,9 +46,16 @@ export class User {
   @Column({ nullable: true, length: 500 })
   bio: string;
 
-  @ApiProperty({ description: '邮箱是否已验证' })
-  @Column({ default: true })
+  @ApiProperty({
+    description: '邮箱是否已验证。默认 false；当前没有邮件验证流程，由管理员在 PATCH /users/:id 手动标记',
+    default: false,
+  })
+  @Column({ default: false })
   emailVerified: boolean;
+
+  @ApiProperty({ description: '令牌版本。改密码或改角色时递增，旧 JWT 因版本不匹配立即失效', default: 0 })
+  @Column({ default: 0 })
+  tokenVersion: number;
 
   @ApiProperty({
     description: '是否在自审赦免名单：为 true 的审核员可以审核自己上传的图片/提交的头像。管理员及以上天然豁免，不依赖此列',

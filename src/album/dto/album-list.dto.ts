@@ -1,5 +1,5 @@
 // src/album/dto/album-list.dto.ts
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AlbumSummaryDto } from './album-response.dto.js';
 
 export class AlbumListDto {
@@ -17,4 +17,11 @@ export class AlbumListDto {
 
   @ApiProperty()
   totalPages: number;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: '下一页游标；为 null 表示没有更多。传 cursor 时忽略 page',
+  })
+  nextCursor?: string | null;
 }

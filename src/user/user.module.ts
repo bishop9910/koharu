@@ -2,6 +2,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { User } from '../entities/user.entity.js';
+import { UserSession } from '../entities/user-session.entity.js';
 import { UserService } from './user.service.js';
 import { UserController } from './user.controller.js';
 import { ImageModule } from '../image/image.module.js';
@@ -11,7 +12,7 @@ import { SecurityModule } from '../common/security/security.module.js';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User]),
+    TypeOrmModule.forFeature([User, UserSession]),
     ImageModule,
     AvatarModule,
     AlbumModule,

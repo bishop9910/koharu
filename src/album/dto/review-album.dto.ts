@@ -7,11 +7,23 @@ import {
   IsString,
   IsUUID,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AlbumReviewStatus } from '../../enums/album-review-status.enum.js';
 
 const REVIEW_STATUSES = [AlbumReviewStatus.APPROVED, AlbumReviewStatus.REJECTED];
+
+export class AlbumImageDecisionDto {
+  @ApiProperty({ format: 'uuid', description: '待审图片 id' })
+  @IsUUID('4')
+  id: string;
+
+  @ApiProperty({ enum: REVIEW_STATUSES, description: '该图片的结论' })
+  @IsIn(REVIEW_STATUSES)
+  status: AlbumReviewStatus;
+}
 
 export class ReviewAlbumDto {
   @ApiProperty({
@@ -21,7 +33,10 @@ export class ReviewAlbumDto {
   @IsIn(REVIEW_STATUSES)
   status: AlbumReviewStatus;
 
-  @ApiPropertyOptional({ description: '驳回原因（status=rejected 时必填）', maxLength: 255 })
+  @ApiPropertyOptional({
+    description: '驳回原因：整集驳回或逐张驳回待审图片时必填',
+    maxLength: 255,
+  })
   @IsOptional()
   @IsString()
   @MaxLength(255)
@@ -38,4 +53,16 @@ export class ReviewAlbumDto {
   @IsUUID('4', { each: true })
   @ArrayUnique()
   rejectImageIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [AlbumImageDecisionDto],
+    description:
+      '逐张结论：只对待审图片生效，未列出的待审图片沿用 status。'
+      + '已过审图片请用 rejectImageIds 下架',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AlbumImageDecisionDto)
+  imageDecisions?: AlbumImageDecisionDto[];
 }

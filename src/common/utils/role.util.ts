@@ -34,6 +34,23 @@ export function canManageTarget(actorRole: Role, targetRole: Role): boolean {
   }
 }
 
+/**
+ * 列表接口可见的角色范围：只能看到自己可管理的下级角色，
+ * 避免 MODERATOR 从用户列表里批量拿到 ADMIN/SUPER_ADMIN 的邮箱。
+ */
+export function visibleRoles(actorRole: Role): Role[] {
+  switch (actorRole) {
+    case Role.SUPER_ADMIN:
+      return [Role.SUPER_ADMIN, Role.ADMIN, Role.MODERATOR, Role.USER, Role.GUEST];
+    case Role.ADMIN:
+      return [Role.MODERATOR, Role.USER, Role.GUEST];
+    case Role.MODERATOR:
+      return [Role.USER, Role.GUEST];
+    default:
+      return [];
+  }
+}
+
 export function assignableRoles(actorRole: Role): Role[] {
   switch (actorRole) {
     case Role.SUPER_ADMIN:

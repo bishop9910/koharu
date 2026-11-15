@@ -11,6 +11,7 @@ import { VerifyPasswordDto } from './dto/verify-password.dto.js';
 import { JwtPayload } from './interfaces/jwt-payload.interface.js';
 import { RsaService } from '../common/security/rsa.service.js';
 import { LoginThrottleService } from './login-throttle.service.js';
+import { SessionService } from './session.service.js';
 
 @Injectable()
 export class AuthService {
@@ -22,6 +23,7 @@ export class AuthService {
     private configService: ConfigService,
     private rsaService: RsaService,
     private loginThrottle: LoginThrottleService,
+    private sessionService: SessionService,
   ) {}
 
   /**
@@ -50,7 +52,7 @@ export class AuthService {
   /**
    * 登录入口：先过失败频控，再校验密码，成功后清空该用户名的失败计数。
    */
-  async loginWithThrottle(loginDto: LoginDto, ip: string) {
+  async loginWithThrottle(loginDto: LoginDto, ip: string, userAgent?: string) {
     this.loginThrottle.assertAllowed(loginDto.username, ip);
 
     const user = await this.validateUser(loginDto);
@@ -61,7 +63,7 @@ export class AuthService {
     }
 
     this.loginThrottle.reset(loginDto.username);
-    return this.login(user);
+    return this.login(user, { ip, userAgent });
   }
 
   /**
@@ -74,14 +76,23 @@ export class AuthService {
   /**
    * 登录并生成双 Token
    */
-  async login(user: any) {
-    const accessPayload: JwtPayload = { sub: user.id, purpose: 'access' };
-    const refreshPayload: JwtPayload = { sub: user.id, purpose: 'refresh' };
+  async login(user: any, meta: { ip?: string; userAgent?: string } = {}) {
+    const ver = user.tokenVersion ?? 0;
 
     // 读取配置 (毫秒) 并转换为秒 (JWT 需要)
     const accessTimeoutMs = this.configService.get<number>('server.token.timeout', 24 * 60 * 60 * 1000);
     const refreshTimeoutMs = this.configService.get<number>('server.token.refresh_timeout', 8 * 24 * 60 * 60 * 1000);
-    
+
+    const session = await this.sessionService.create(
+      user.id,
+      meta.ip,
+      meta.userAgent,
+      refreshTimeoutMs,
+    );
+
+    const accessPayload: JwtPayload = { sub: user.id, purpose: 'access', ver, sid: session.id };
+    const refreshPayload: JwtPayload = { sub: user.id, purpose: 'refresh', ver, sid: session.id };
+
     const accessExpiresInSec = Math.floor(accessTimeoutMs / 1000);
     const refreshExpiresInSec = Math.floor(refreshTimeoutMs / 1000);
 
@@ -108,8 +119,12 @@ export class AuthService {
    * 用于修改密码、删除账号、调整角色等敏感操作前的身份确认。
    * 失败按「用户 + IP」独立计数，不会影响登录频控。
    */
-  async verifyPassword(userId: string, dto: VerifyPasswordDto, ip: string) {
+  async verifyPassword(userId: string, dto: VerifyPasswordDto, ip: string, sessionId: string) {
     this.loginThrottle.assertReauthAllowed(userId, ip);
+
+    if (!sessionId) {
+      throw new UnauthorizedException('当前登录会话无效，请重新登录');
+    }
 
     let plainPassword = dto.password;
     if (dto.encrypted) {
@@ -132,7 +147,12 @@ export class AuthService {
     this.loginThrottle.resetReauth(userId);
 
     const ttlMs = this.configService.get<number>('auth.reauth.ttl_ms', 5 * 60 * 1000);
-    const reauthPayload: JwtPayload = { sub: user.id, purpose: 'reauth' };
+    const reauthPayload: JwtPayload = {
+      sub: user.id,
+      purpose: 'reauth',
+      ver: user.tokenVersion ?? 0,
+      sid: sessionId,
+    };
     const reauthToken = this.jwtService.sign(reauthPayload, { expiresIn: Math.floor(ttlMs / 1000) });
 
     this.logger.log(`用户 ${user.username} 通过密码再认证 (IP: ${ip})`);
@@ -142,7 +162,7 @@ export class AuthService {
   /**
    * 刷新 Access Token
    */
-  async refreshToken(dto: RefreshTokenDto) {
+  async refreshToken(dto: RefreshTokenDto, meta: { ip?: string; userAgent?: string } = {}) {
     try {
       const payload = this.jwtService.verify<JwtPayload>(dto.refreshToken);
 
@@ -157,13 +177,36 @@ export class AuthService {
         throw new UnauthorizedException('用户不存在或已被删除，请重新登录');
       }
 
+      // 改密码/改角色后 tokenVersion 递增，旧刷新令牌立即失效
+      if ((payload.ver ?? 0) !== (user.tokenVersion ?? 0)) {
+        throw new UnauthorizedException('登录状态已失效，请重新登录');
+      }
+
+      // 会话被单独撤销后，纵使 refreshToken 本身没过期也不能再换新令牌
+      if (!payload.sid) {
+        throw new UnauthorizedException('登录状态已失效，请重新登录');
+      }
+      const session = await this.sessionService.findActive(payload.sid, user.id);
+      if (!session) {
+        throw new UnauthorizedException('登录状态已失效，请重新登录');
+      }
+
       const accessTimeoutMs = this.configService.get<number>('server.token.timeout', 24 * 60 * 60 * 1000);
+      const refreshTimeoutMs = this.configService.get<number>('server.token.refresh_timeout', 8 * 24 * 60 * 60 * 1000);
       const accessExpiresInSec = Math.floor(accessTimeoutMs / 1000);
 
-      const newPayload: JwtPayload = { sub: user.id, purpose: 'access' };
+      // 刷新即续期：会话有效期跟着 refreshToken 走
+      await this.sessionService.touch(session, refreshTimeoutMs);
+
+      const newPayload: JwtPayload = {
+        sub: user.id,
+        purpose: 'access',
+        ver: user.tokenVersion ?? 0,
+        sid: session.id,
+      };
       const newAccessToken = this.jwtService.sign(newPayload, { expiresIn: accessExpiresInSec });
 
-      this.logger.log(`用户 ${user.username} 刷新了 Access Token`);
+      this.logger.log(`用户 ${user.username} 刷新了 Access Token (IP: ${meta.ip ?? 'unknown'})`);
 
       return { 
         accessToken: newAccessToken,
@@ -176,6 +219,28 @@ export class AuthService {
       this.logger.warn(`Token 刷新失败: ${error.message}`);
       throw new UnauthorizedException('无效的 Refresh Token，请重新登录');
     }
+  }
+
+  async logout(userId: string, sessionId: string): Promise<{ message: string }> {
+    await this.sessionService.revoke(userId, sessionId, 'logout');
+    return { message: '已退出登录' };
+  }
+
+  async listSessions(userId: string, currentSessionId?: string) {
+    return this.sessionService.list(userId, currentSessionId);
+  }
+
+  async revokeSession(userId: string, sessionId: string): Promise<{ message: string }> {
+    await this.sessionService.revoke(userId, sessionId, 'manual');
+    return { message: '会话已撤销' };
+  }
+
+  async revokeOtherSessions(
+    userId: string,
+    currentSessionId: string,
+  ): Promise<{ message: string; revoked: number }> {
+    const revoked = await this.sessionService.revokeOthers(userId, currentSessionId);
+    return { message: '已撤销其它设备会话', revoked };
   }
 
 }

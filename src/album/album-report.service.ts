@@ -7,13 +7,16 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Not, Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { Album } from '../entities/album.entity.js';
 import { AlbumReport } from '../entities/album-report.entity.js';
+import { Image } from '../entities/image.entity.js';
 import { ReportStatus } from '../enums/report-status.enum.js';
+import { ImageStatus } from '../enums/image-status.enum.js';
 import { AlbumReviewStatus } from '../enums/album-review-status.enum.js';
 import { AlbumVisibility } from '../enums/album-visibility.enum.js';
 import { isStaff } from '../common/utils/role.util.js';
+import { decodeCursor, encodeCursor } from '../common/utils/cursor.util.js';
 import { CreateAlbumReportDto } from './dto/create-album-report.dto.js';
 import { ListAlbumReportsQueryDto } from './dto/list-album-reports-query.dto.js';
 import { HandleAlbumReportDto } from './dto/handle-album-report.dto.js';
@@ -47,7 +50,7 @@ export class AlbumReportService {
   ): Promise<{ message: string; report: AlbumReportItemDto }> {
     const album = await this.albumRepository.findOne({
       where: { id: albumId },
-      relations: { owner: true },
+      relations: { owner: true, images: true },
     });
     if (!album) throw new NotFoundException('图集不存在');
 
@@ -70,19 +73,31 @@ export class AlbumReportService {
       throw new NotFoundException('图集不存在');
     }
 
+    if (dto.imageId && !album.images?.some((image) => image.id === dto.imageId)) {
+      throw new BadRequestException('图片不属于该图集');
+    }
+    if (dto.imageId) {
+      const reportedImage = album.images?.find((image) => image.id === dto.imageId);
+      if (reportedImage && reportedImage.status !== ImageStatus.APPROVED) {
+        throw new BadRequestException('只能举报已过审图片');
+      }
+    }
+
     const existing = await this.reportRepository.findOne({
       where: {
         albumId,
         reporterId: currentUser.id,
+        imageId: dto.imageId ? dto.imageId : IsNull(),
         status: In([ReportStatus.PENDING, ReportStatus.VERIFIED]),
       },
     });
     if (existing) {
-      throw new ConflictException('你已举报过该图集，请等待审核员处理');
+      throw new ConflictException('你已举报过该图集或该图片，请等待审核员处理');
     }
 
     const report = this.reportRepository.create({
       albumId,
+      imageId: dto.imageId ?? null,
       reporterId: currentUser.id,
       reason: dto.reason,
       detail: dto.detail ?? null,
@@ -110,11 +125,24 @@ export class AlbumReportService {
       qb.andWhere('report.status = :status', { status: query.status });
     }
 
-    const [reports, total] = await qb
+    if (query.cursor) {
+      const decoded = decodeCursor(query.cursor);
+      qb.andWhere(
+        '(report.createdAt < :cursorAt OR (report.createdAt = :cursorAt AND report.id < :cursorId))',
+        { cursorAt: decoded.createdAt, cursorId: decoded.id },
+      ).take(limit + 1);
+    } else {
+      qb.skip((page - 1) * limit).take(limit);
+    }
+
+    const [rows, total] = await qb
       .orderBy('report.createdAt', 'DESC')
-      .skip((page - 1) * limit)
-      .take(limit)
+      .addOrderBy('report.id', 'DESC')
       .getManyAndCount();
+    const hasMore = Boolean(query.cursor) && rows.length > limit;
+    const reports = hasMore ? rows.slice(0, limit) : rows;
+    const last = reports[reports.length - 1];
+    const nextCursor = hasMore && last ? encodeCursor(last.createdAt, last.id) : null;
 
     return {
       data: reports.map((report) => this.toItem(report)),
@@ -122,6 +150,7 @@ export class AlbumReportService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      nextCursor,
     };
   }
 
@@ -145,7 +174,7 @@ export class AlbumReportService {
 
     const now = new Date();
     const album = report.album;
-    const moved = await this.reportRepository.manager.transaction(async (manager) => {
+    const outcome = await this.reportRepository.manager.transaction(async (manager) => {
       const updated = await manager.update(
         AlbumReport,
         { id, status: ReportStatus.PENDING },
@@ -160,7 +189,20 @@ export class AlbumReportService {
         throw new ConflictException('该举报已被其他审核员处理');
       }
 
-      if (!album) return false;
+      // 图片级举报：只处置这一张图，不把整个图集拖进评审。
+      if (report.imageId) {
+        if (album?.reviewStatus === AlbumReviewStatus.REJECTED) {
+          return 'image_album_rejected' as const;
+        }
+        const result = await manager.update(
+          Image,
+          { id: report.imageId, status: ImageStatus.APPROVED },
+          { status: ImageStatus.PENDING },
+        );
+        return result.affected ? ('image_queued' as const) : ('image_already' as const);
+      }
+
+      if (!album) return 'no_album' as const;
       const result = await manager.update(
         Album,
         { id: album.id, reviewStatus: Not(AlbumReviewStatus.PENDING) },
@@ -174,21 +216,22 @@ export class AlbumReportService {
           reviewRejectReason: null,
         },
       );
-      return Boolean(result.affected);
+      return result.affected ? ('album_moved' as const) : ('album_already' as const);
     });
 
-    if (album) {
-      this.logger.log(
-        moved
-          ? `举报 ${id} 核实通过，图集 ${album.id} 加入待评审名单`
-          : `举报 ${id} 核实通过，图集 ${report.albumId} 已在待评审名单中`,
-      );
-    }
+    const messages: Record<typeof outcome, string> = {
+      image_queued: '举报已核实，图片已进入单图待审队列',
+      image_already: '举报已核实，图片已在待审队列或已下架',
+      image_album_rejected: '举报已核实，图集已被驳回，图片维持原状态',
+      album_moved: '举报已核实，图集已加入待评审名单',
+      album_already: '举报已核实，图集已在待评审名单中',
+      no_album: '举报已核实',
+    };
+
+    this.logger.log(`举报 ${id} 核实通过（${outcome}）`);
 
     return {
-      message: moved
-        ? '举报已核实，图集已加入待评审名单'
-        : '举报已核实，图集已在待评审名单中',
+      message: messages[outcome],
       report: await this.loadItem(id),
     };
   }
@@ -240,6 +283,7 @@ export class AlbumReportService {
     return {
       id: report.id,
       albumId: report.albumId,
+      imageId: report.imageId,
       album: {
         id: album.id,
         title: album.title,
