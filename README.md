@@ -166,11 +166,19 @@ pnpm run start:prod
 
 ### 5. 构建 Node.js 发布包（可选）
 
+前端以 git 子模块放在 `frontend/`，首次检出后先初始化：
+
 ```bash
-pnpm package:release   # 产物：release/koharu-0.1.4/ 与 koharu-0.1.4.tar.gz
+git submodule update --init --recursive
 ```
 
-发布包只含 `dist/`、生产 `package.json`、`pnpm-lock.yaml`、`configs/config.example.yaml` 与数据目录占位；服务器上：
+```bash
+pnpm package:release   # 前端检查+构建、后端 nest build，产物：release/koharu-0.1.4/ 与 koharu-0.1.4.tar.gz
+```
+
+打包脚本会先在前端子模块执行 `pnpm type-check` 与 `pnpm build-only`（缺依赖时自动 `pnpm install --frozen-lockfile`），再把 `frontend/dist` 复制进发布包。`--no-build` 跳过前后端构建、直接使用现有产物，`--skip-frontend` 完全不处理前端。
+
+发布包只含 `dist/`、`frontend/dist/`、生产 `package.json`、`pnpm-lock.yaml`、`configs/config.example.yaml` 与数据目录占位；服务器上：
 
 ```bash
 pnpm install --prod --frozen-lockfile

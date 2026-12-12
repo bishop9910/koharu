@@ -1,8 +1,15 @@
 // 构建 Node.js 运行包：release/koharu-<version>/
-// 用法：node scripts/package-release.mjs [--no-build]
-// 产物只含编译后的 dist、运行时配置目录、生产 package.json 与 lockfile；
-// 若仓库根目录存在 front_dist/dist（或 front_dist 本身含 index.html），
-// 会复制到发布包的 frontend/dist 下。
+// 用法：node scripts/package-release.mjs [--no-build] [--skip-frontend]
+//
+// 默认流程：
+//   1. 前端子模块：缺 node_modules 时 pnpm install --frozen-lockfile
+//   2. 前端检查：pnpm type-check
+//   3. 前端构建：pnpm build-only（产物 frontend/dist）
+//   4. 后端构建：nest build
+//   5. 组装 release/koharu-<version>/ 与 tar.gz
+//
+// --no-build        跳过前端检查/构建与 nest build，直接使用现有 frontend/dist 与 dist
+// --skip-frontend   完全不处理前端（发布包中的 frontend/dist 为空）
 // 服务器上执行 pnpm install --prod 后 node dist/main.js 即可运行。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,7 +22,10 @@ const releaseRoot = path.join(root, 'release');
 const folderName = `koharu-${pkg.version}`;
 const outDir = path.join(releaseRoot, folderName);
 const archive = path.join(releaseRoot, `${folderName}.tar.gz`);
+const frontendRoot = path.join(root, 'frontend');
+const frontendDist = path.join(frontendRoot, 'dist');
 const noBuild = process.argv.includes('--no-build');
+const skipFrontend = process.argv.includes('--skip-frontend');
 
 const step = (message) => console.log(`\n[release] ${message}`);
 
@@ -25,6 +35,15 @@ function copy(src, dest) {
 
 function emptyDir(relative) {
   fs.mkdirSync(path.join(outDir, relative), { recursive: true });
+}
+
+function pnpm(args) {
+  // Windows 上 pnpm 是 pnpm.cmd，需要 shell 才能解析。
+  execFileSync('pnpm', args, {
+    cwd: frontendRoot,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
 }
 
 function sizeOf(target) {
@@ -39,6 +58,23 @@ function mb(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+if (!skipFrontend && !noBuild) {
+  step('前端：检查子模块');
+  if (!fs.existsSync(path.join(frontendRoot, 'package.json'))) {
+    console.error('[release] 未找到 frontend/package.json，前端子模块未初始化。');
+    console.error('[release] 首次打包前请执行：git submodule update --init --recursive');
+    process.exit(1);
+  }
+  if (!fs.existsSync(path.join(frontendRoot, 'node_modules'))) {
+    step('前端：安装依赖');
+    pnpm(['install', '--frozen-lockfile']);
+  }
+  step('前端：类型检查');
+  pnpm(['type-check']);
+  step('前端：构建');
+  pnpm(['build-only']);
+}
+
 if (!noBuild) {
   step('nest build');
   const nestBin = path.join(root, 'node_modules', '@nestjs', 'cli', 'bin', 'nest.js');
@@ -50,6 +86,10 @@ fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
 step('复制 dist');
+if (!fs.existsSync(path.join(root, 'dist'))) {
+  console.error('[release] 未找到 dist，请先执行 pnpm build');
+  process.exit(1);
+}
 copy(path.join(root, 'dist'), path.join(outDir, 'dist'));
 
 step('创建运行时目录');
@@ -65,21 +105,17 @@ for (const dir of [
   emptyDir(dir);
 }
 
-step('复制前端 dist');
-const frontendCandidates = [
-  { src: path.join(root, 'front_dist', 'dist'), label: 'front_dist/dist' },
-  { src: path.join(root, 'front_dist'), label: 'front_dist' },
-  { src: path.join(root, 'frontend_dist', 'dist'), label: 'frontend_dist/dist' },
-  { src: path.join(root, 'frontend_dist'), label: 'frontend_dist' },
-];
-const frontendSource = frontendCandidates.find(({ src }) => fs.existsSync(src));
-if (frontendSource) {
-  const target = path.join(outDir, 'frontend', 'dist');
-  fs.rmSync(target, { recursive: true, force: true });
-  copy(frontendSource.src, target);
-  console.log(`  使用 ${frontendSource.label}`);
-} else {
-  console.warn('[release] 未找到 front_dist/dist（或 front_dist / frontend_dist），frontend/dist 保持为空');
+if (!skipFrontend) {
+  step('复制前端 dist');
+  if (fs.existsSync(frontendDist)) {
+    const target = path.join(outDir, 'frontend', 'dist');
+    fs.rmSync(target, { recursive: true, force: true });
+    copy(frontendDist, target);
+    console.log('  使用 frontend/dist');
+  } else {
+    console.warn('[release] 未找到 frontend/dist，发布包中的前端为空');
+    console.warn('[release] 请执行 pnpm type-check && pnpm build-only，或去掉 --no-build');
+  }
 }
 
 const exampleConfig = path.join(root, 'configs', 'config.example.yaml');

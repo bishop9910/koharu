@@ -1,0 +1,2 @@
+[submodule "frontend"]
+	url = https://github.com/bishop9910/koharu-frontend.git

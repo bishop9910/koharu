@@ -231,6 +231,16 @@
 | 修改密码同时重包旧密钥 | `changePassword` 把旧版本数据密钥也用新 KEK 重新包裹，避免轮转中途重启后新密码解不开旧版本文件 |
 | Swagger / OpenAPI 同步 | 新增 4 个端点、3 个 DTO 与 `recoveryKeyConfigured`；`docs/openapi.*` 重导为 59 path / 73 operation / 47 schema |
 
+## 2.11 前端改为 git 子模块，发布包内置前端构建
+
+| 变更 | 说明 |
+|---|---|
+| 前端子模块 | 仓库新增 `frontend/` 子模块，指向 `https://github.com/bishop9910/koharu-frontend.git`；克隆后执行 `git submodule update --init --recursive` |
+| 发布脚本 | `pnpm package:release` 先在前端子模块执行 `pnpm install --frozen-lockfile`（缺依赖时）、`pnpm type-check`、`pnpm build-only`，再 `nest build` 并复制 `frontend/dist` |
+| 删除 front_dist | 发布脚本不再扫描仓库根的 `front_dist/`、`frontend_dist/`；前端产物只来自 `frontend/dist` |
+| 命令开关 | `--no-build` 复用现有 `dist` 与 `frontend/dist`；`--skip-frontend` 完全跳过前端 |
+| 文档 | README、README_deploy、docs/05 同步更新子模块初始化与发布流程 |
+
 ## 3. 未做 / 已知限制
 
 | 项 | 说明 |

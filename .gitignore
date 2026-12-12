@@ -4,11 +4,8 @@
 /build
 /adminInfo
 
-# frontend build output (served by Nest)
-/frontend/dist
-/frontend/node_modules
-/frontend_dist
-/front_dist
+# frontend is a git submodule (see .gitmodules); its dist/node_modules are
+# ignored by the submodule's own .gitignore.
 
 /uploads
 

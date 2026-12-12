@@ -61,8 +61,14 @@ sudo apt-get install -y nodejs
 ## 3. 获取代码
 
 ```bash
-git clone <你的仓库地址> koharu-backend
+git clone --recurse-submodules <你的仓库地址> koharu-backend
 cd koharu-backend
+```
+
+前端在 `frontend/` 子模块中；如果克隆时没带 `--recurse-submodules`，补执行：
+
+```bash
+git submodule update --init --recursive
 ```
 
 ## 4. 安装依赖
@@ -143,8 +149,11 @@ pnpm run build     # 产物输出到 dist/
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm package:release   # 先 nest build，再生成 release/koharu-0.1.4.tar.gz
+git submodule update --init --recursive
+pnpm package:release   # 前端检查+构建、nest build，再生成 release/koharu-0.1.4.tar.gz
 ```
+
+`package:release` 会在前端子模块执行 `pnpm install --frozen-lockfile`（缺依赖时）、`pnpm type-check` 与 `pnpm build-only`，然后把 `frontend/dist` 复制进发布包。只想复用已有产物时用 `--no-build`，完全不打包前端时用 `--skip-frontend`。
 
 把 `release/koharu-0.1.4.tar.gz` 上传到服务器并解压：
 
@@ -313,7 +322,7 @@ sudo certbot --nginx -d your-domain.com
 │   ├── image_cache/      # 缩略图缓存
 │   └── avatars/          # 头像
 ├── logs/                 # 应用日志
-├── frontend/dist/        # 前端构建产物（打包时从 front_dist/dist 复制，由 Nest 托管在根路径）
+├── frontend/dist/        # 前端构建产物（发布时由 frontend 子模块构建，由 Nest 托管在根路径）
 └── adminInfo/            # 初始管理员密码（仅 seed 时生成）
 ```
 
@@ -346,6 +355,8 @@ tar -czf /backup/koharu_files_$(date +%F).tar.gz \
 在构建机重新生成发布包：
 
 ```bash
+git pull
+git submodule update --init --recursive
 pnpm install --frozen-lockfile
 pnpm package:release
 ```
