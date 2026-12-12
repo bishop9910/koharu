@@ -1,5 +1,5 @@
 // src/album/dto/update-album.dto.ts
-import { IsString, IsOptional, IsEnum, IsArray, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsEnum, IsArray, IsUUID, MaxLength } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { AlbumVisibility } from '../../enums/album-visibility.enum.js';
 
@@ -26,4 +26,14 @@ export class UpdateAlbumDto {
   @IsArray()
   @IsString({ each: true })
   tags?: string[];
+
+  @ApiPropertyOptional({
+    description: '封面图片 id，必须是该图集里的图片；传 null 清除自定义封面，展示时回退到第一张已过审图片',
+    format: 'uuid',
+    nullable: true,
+    type: String,
+  })
+  @IsOptional()
+  @IsUUID()
+  coverImageId?: string | null;
 }

@@ -48,6 +48,14 @@ export class AlbumBaseDto {
   @ApiProperty({ description: '当前用户是否已收藏（游客恒为 false）' })
   favoritedByMe: boolean;
 
+  @ApiProperty({
+    description: '图集封面图片 id；未自定义或封面图已不在图集里时按第一张已过审图片回退，没有可用图片为 null',
+    format: 'uuid',
+    nullable: true,
+    type: String,
+  })
+  coverImageId: string | null;
+
   @ApiProperty({ enum: AlbumReviewStatus, description: '图集评审状态' })
   reviewStatus: AlbumReviewStatus;
 
@@ -107,4 +115,11 @@ export class AlbumImageDto {
 export class AlbumDetailDto extends AlbumBaseDto {
   @ApiProperty({ type: [AlbumImageDto] })
   images: AlbumImageDto[];
+
+  @ApiProperty({
+    type: AlbumImageDto,
+    nullable: true,
+    description: '当前生效的封面图片；没有可用图片时为 null',
+  })
+  coverImage: AlbumImageDto | null;
 }

@@ -90,6 +90,21 @@ export class Album {
   @Column({ type: 'varchar', nullable: true, length: 255 })
   reviewRejectReason: string | null;
 
+  @ApiPropertyOptional({
+    description: '图集封面图片 id；为空时按图集内第一张已过审图片回退',
+    format: 'uuid',
+    nullable: true,
+    type: String,
+  })
+  @Column({ type: 'uuid', nullable: true })
+  @Index()
+  coverImageId: string | null;
+
+  @ApiPropertyOptional({ description: '封面图片；图片被删除时自动置空', type: () => Image, nullable: true })
+  @ManyToOne(() => Image, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'coverImageId' })
+  coverImage: Image | null;
+
   @ApiProperty({ description: '点赞数（冗余计数，点赞/取消点赞时同步维护）', default: 0 })
   @Column({ default: 0 })
   likeCount: number;

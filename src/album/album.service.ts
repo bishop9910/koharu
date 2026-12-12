@@ -120,9 +120,10 @@ export class AlbumService {
       albums.map((a) => a.id),
       currentUser?.id,
     );
+    const coverIds = await this.resolveCoverImageIds(albums);
 
     return {
-      data: albums.map((a) => this.toSummaryDto(a, reactions.get(a.id))),
+      data: albums.map((a) => this.toSummaryDto(a, reactions.get(a.id), coverIds.get(a.id) ?? null)),
       total,
       page,
       limit,
@@ -196,9 +197,10 @@ export class AlbumService {
       albums.map((a) => a.id),
       currentUser?.id,
     );
+    const coverIds = await this.resolveCoverImageIds(albums);
 
     return {
-      data: albums.map((a) => this.toSummaryDto(a, reactions.get(a.id))),
+      data: albums.map((a) => this.toSummaryDto(a, reactions.get(a.id), coverIds.get(a.id) ?? null)),
       total,
       page,
       limit,
@@ -249,6 +251,22 @@ export class AlbumService {
     }
     if (dto.tags !== undefined) {
       album.tags = await this.resolveTags(dto.tags);
+    }
+    if (dto.coverImageId !== undefined) {
+      if (dto.coverImageId === null) {
+        album.coverImageId = null;
+      } else {
+        // 只接受图集内的图片，避免把别人的图片或任意 id 挂成封面
+        const inAlbum = await this.albumRepository
+          .createQueryBuilder('album')
+          .innerJoin('album.images', 'image', 'image.id = :imageId', {
+            imageId: dto.coverImageId,
+          })
+          .where('album.id = :id', { id })
+          .getCount();
+        if (!inAlbum) throw new BadRequestException('封面图片必须先加入该图集');
+        album.coverImageId = dto.coverImageId;
+      }
     }
 
     await this.albumRepository.save(album);
@@ -355,6 +373,10 @@ export class AlbumService {
     const remainingImages = album.images.filter((i) => !imageIds.includes(i.id));
     if (remainingImages.length !== album.images.length) this.consumeReviewEdit(album, isOwner);
     album.images = remainingImages;
+    // 封面图被移出图集后不能再指向它，否则缩略图会 404
+    if (album.coverImageId && imageIds.includes(album.coverImageId)) {
+      album.coverImageId = null;
+    }
 
     await this.albumRepository.save(album);
     return this.detailDto(await this.loadDetail(id), currentUser);
@@ -567,7 +589,11 @@ export class AlbumService {
           return a.createdAt.getTime() - b.createdAt.getTime();
         });
         return {
-          ...this.toSummaryDto(album, reactions.get(album.id)),
+          ...this.toSummaryDto(
+            album,
+            reactions.get(album.id),
+            this.pickCoverImageId(album, album.images ?? []),
+          ),
           pendingImageCount: albumImages.filter(
             (image) => image.status === ImageStatus.PENDING,
           ).length,
@@ -896,9 +922,10 @@ export class AlbumService {
       albums.map((a) => a.id),
       currentUser.id,
     );
+    const coverIds = await this.resolveCoverImageIds(albums);
 
     return {
-      data: albums.map((a) => this.toSummaryDto(a, reactions.get(a.id))),
+      data: albums.map((a) => this.toSummaryDto(a, reactions.get(a.id), coverIds.get(a.id) ?? null)),
       total,
       page,
       limit,
@@ -982,7 +1009,53 @@ export class AlbumService {
     return this.toDetailDto(album, currentUser, reaction);
   }
 
-  private toSummaryDto(album: any, reaction?: AlbumReactionSummary) {
+  /**
+   * 封面解析规则：所有者自选的封面优先（且必须还在图集里），
+   * 否则回退到图集内最早的一张已过审图片；都没有就返回 null，由前端显示占位封面。
+   */
+  private pickCoverImageId(album: { coverImageId?: string | null }, images: Image[]): string | null {
+    const cover = album.coverImageId ?? null;
+    if (cover && images.some((image) => image.id === cover)) return cover;
+    const ordered = [...images].sort((a, b) => {
+      const diff = a.createdAt.getTime() - b.createdAt.getTime();
+      return diff !== 0 ? diff : a.id.localeCompare(b.id);
+    });
+    return ordered.find((image) => image.status === ImageStatus.APPROVED)?.id ?? null;
+  }
+
+  /** 列表接口没有加载整组图片，批量查一次每个图集最早的一张已过审图片作为回退封面。 */
+  private async resolveCoverImageIds(albums: Album[]): Promise<Map<string, string | null>> {
+    const result = new Map<string, string | null>();
+    if (!albums.length) return result;
+
+    const ids = albums.map((album) => album.id);
+    const rows = await this.albumRepository
+      .createQueryBuilder('album')
+      .innerJoin('album.images', 'image')
+      .select('album.id', 'albumId')
+      .addSelect('image.id', 'imageId')
+      .where('album.id IN (:...ids)', { ids })
+      .andWhere('image.status = :approved', { approved: ImageStatus.APPROVED })
+      .orderBy('image.createdAt', 'ASC')
+      .addOrderBy('image.id', 'ASC')
+      .getRawMany<{ albumId: string; imageId: string }>();
+
+    const firstApproved = new Map<string, string>();
+    for (const row of rows) {
+      if (!firstApproved.has(row.albumId)) firstApproved.set(row.albumId, row.imageId);
+    }
+    for (const album of albums) {
+      const cover = (album as any).coverImageId as string | null | undefined;
+      result.set(album.id, cover && cover.length > 0 ? cover : firstApproved.get(album.id) ?? null);
+    }
+    return result;
+  }
+
+  private toSummaryDto(
+    album: any,
+    reaction?: AlbumReactionSummary,
+    coverImageId?: string | null,
+  ) {
     const stats = reaction ?? EMPTY_REACTION;
     return {
       id: album.id,
@@ -994,6 +1067,7 @@ export class AlbumService {
       owner: album.owner ? { id: album.owner.id, username: album.owner.username } : null,
       tags: (album.tags ?? []).map((t: Tag) => ({ id: t.id, name: t.name })),
       imageCount: album.imageIds?.length ?? album.images?.length ?? 0,
+      coverImageId: coverImageId ?? null,
       ...stats,
       reviewStatus: album.reviewStatus,
       reviewEditUsed: album.reviewEditUsed,
@@ -1015,6 +1089,13 @@ export class AlbumService {
     const canSeeAllImages =
       isStaff(currentUser?.role) || (!!currentUser?.id && currentUser.id === album.ownerId);
     const stats = reaction ?? EMPTY_REACTION;
+    const visibleImages = (album.images ?? []).filter(
+      (i) => canSeeAllImages || i.status === ImageStatus.APPROVED,
+    );
+    const coverImageId = this.pickCoverImageId(album, canSeeAllImages ? album.images ?? [] : visibleImages);
+    const coverImage = coverImageId
+      ? visibleImages.find((image) => image.id === coverImageId) ?? null
+      : null;
     return {
       id: album.id,
       title: album.title,
@@ -1024,9 +1105,9 @@ export class AlbumService {
       ownerId: album.ownerId,
       owner: album.owner ? { id: album.owner.id, username: album.owner.username } : null,
       tags: (album.tags ?? []).map((t) => ({ id: t.id, name: t.name })),
-      images: (album.images ?? [])
-        .filter((i) => canSeeAllImages || i.status === ImageStatus.APPROVED)
-        .map((i) => this.toImageDto(i)),
+      images: visibleImages.map((i) => this.toImageDto(i)),
+      coverImageId: coverImage ? coverImage.id : null,
+      coverImage: coverImage ? this.toImageDto(coverImage) : null,
       ...stats,
       reviewStatus: album.reviewStatus,
       reviewEditUsed: album.reviewEditUsed,
